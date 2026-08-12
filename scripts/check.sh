@@ -8,7 +8,5 @@ checkout="${1:-$PWD}"
 
 printf '\nVerification commands (run from the OpenCode checkout):\n'
 printf '  bun install\n'
-printf '  bun run --cwd packages/app typecheck\n'
-printf '  bun run --cwd packages/app test:unit\n'
-printf '  bun run --cwd packages/app typecheck:e2e\n'
-printf '  bun run --cwd packages/app test:e2e -- kanban\n'
+printf '  %s/verify-dev.sh %s\n' "$script_dir" "$checkout"
+printf '  %s/verify-dev.sh --full --e2e %s\n' "$script_dir" "$checkout"

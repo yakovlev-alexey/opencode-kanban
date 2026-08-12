@@ -8,7 +8,8 @@
   },
   "versions": {
     "app": "1.18.16",
-    "plugin": "1.18.16"
+    "plugin": "1.18.16",
+    "bun": "1.3.14"
   },
   "patch": "patches/opencode-kanban.patch",
   "sha256": "f0c330bc99f2398f791783b575eb79f70669f50efa35d5c314b39f57706eae6f"

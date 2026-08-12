@@ -548,6 +548,10 @@ The feature is complete when all of the following are demonstrated in the curren
 13. The board matches current OpenCode V2 visual conventions in light, dark, wide, and narrow layouts.
 14. Feature-scoped static, unit, E2E, semantic-accessibility, and visual checks described above pass; any unrelated upstream/environment failure is documented.
 
+## Development and release workflow
+
+Continued development runs inside a complete checkout of the pinned OpenCode monorepo. The distribution repository owns a manifest of touched paths, a browseable source snapshot, and a generated patch. Tooling must bootstrap the compatible checkout, run focused/full verification, export through a temporary Git index without staging the developer's work, update the patch checksum, and verify clean applicability in a temporary baseline worktree. The patch and source snapshot must be produced from the same working files.
+
 ## Implementation risks
 
 ### Upstream client churn

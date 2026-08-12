@@ -6,10 +6,10 @@ This directory mirrors every OpenCode file added or modified by `patches/opencod
 
 - OpenCode baseline: `1f94d8a3c86b67f4f49a0e341de74e9188381b3a`
 - OpenCode app/plugin version: `1.18.16`
-- Patch SHA-256: `f0c330bc99f2398f791783b575eb79f70669f50efa35d5c314b39f57706eae6f`
+- Current patch checksum: [`../compatibility.json`](../compatibility.json)
 - License: MIT; see [`../LICENSE`](../LICENSE).
 
-The `.patch` file remains the authoritative installation artifact. This snapshot exists so the implementation can be reviewed and linked directly on GitHub.
+The `.patch` file remains the authoritative installation artifact. This snapshot exists so the implementation can be reviewed and linked directly on GitHub. `scripts/refresh-release.sh` regenerates both from a development checkout.
 
 ## Code map
 

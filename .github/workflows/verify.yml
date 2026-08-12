@@ -1,0 +1,39 @@
+name: Verify Kanban patch
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out bundle
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.14
+
+      - name: Prepare pinned OpenCode checkout
+        run: ./scripts/setup-dev.sh --skip-install
+
+      - name: Install frozen dependencies
+        run: bun install --cwd work/opencode --frozen-lockfile --ignore-scripts
+
+      - name: Verify source and behavior
+        run: ./scripts/verify-dev.sh
+
+      - name: Recreate release artifacts
+        run: ./scripts/refresh-release.sh
+
+      - name: Confirm reproducible source, patch, and checksum
+        run: git diff --exit-code -- compatibility.json patches source
