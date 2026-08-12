@@ -1,0 +1,100 @@
+# OpenCode Kanban
+
+Kanban is a bundled client plugin for the current OpenCode web/desktop application. It adds a pinned Kanban item to the V2 titlebar and a `/kanban` route that combines sessions from every connected OpenCode server.
+
+OpenCode does not currently expose a runtime web/desktop UI plugin API, so this deliverable is a small, reproducible source patch rather than a post-build dynamic extension. The patch includes a generic static client-plugin registry; the Kanban feature itself remains isolated under `packages/app/src/plugins/kanban`.
+
+![Kanban board](screenshots/kanban-board-desktop.png)
+
+## Features
+
+- One board for sessions from all connected servers.
+- Automatic ordered column rules based on `busy`, `retry`, and `idle` session status.
+- Automatic ordered swimlane rules based on server-qualified projects.
+- Manual card drag-and-drop across configured columns and swimlanes.
+- Keyboard-accessible move controls on every card.
+- A manual column override lasts until the next actual status type change.
+- A manual swimlane override persists until explicitly returned to Automatic.
+- System Unmatched column and swimlane for sessions without a matching rule.
+- Drag-and-drop or arrow reordering of configured columns and swimlanes.
+- Local-only state, Russian and English copy, age filtering, and optional child/subagent sessions.
+- Clicking a card opens the native OpenCode session tab on the correct server.
+
+## Compatibility
+
+This bundle is pinned deliberately. Apply it only to the baseline in [`compatibility.json`](compatibility.json):
+
+- repository: `anomalyco/opencode`
+- branch: `dev`
+- commit: `1f94d8a3c86b67f4f49a0e341de74e9188381b3a`
+- app/plugin version: `1.18.16`
+- Bun: `1.3.14`
+
+The helper refuses a different commit instead of attempting a risky fuzzy patch.
+
+## Apply
+
+Prerequisites: Git, `jq`, and Bun 1.3.14.
+
+```bash
+git clone https://github.com/anomalyco/opencode.git
+cd opencode
+git checkout 1f94d8a3c86b67f4f49a0e341de74e9188381b3a
+
+/absolute/path/to/opencode-kanban/scripts/apply.sh "$PWD"
+bun install --frozen-lockfile
+bun run --cwd packages/app typecheck
+```
+
+The script runs `git apply --check` first. It does not reset the checkout or overwrite unrelated changes.
+
+To start the web client:
+
+```bash
+bun run --cwd packages/app dev
+```
+
+For the desktop shell, follow OpenCode's normal desktop build/run workflow after applying the same shared app patch.
+
+## Verify
+
+```bash
+/absolute/path/to/opencode-kanban/scripts/check.sh "$PWD"
+```
+
+The exact checks used for this release are recorded in [`VERIFICATION.md`](VERIFICATION.md).
+
+## Uninstall
+
+Run this only while the patch is still applied and before editing the same lines:
+
+```bash
+/absolute/path/to/opencode-kanban/scripts/apply.sh --reverse "$PWD"
+```
+
+The reverse path also performs `git apply --check` first.
+
+## Local state
+
+Configuration and manual assignments use OpenCode's device-local persistence target:
+
+```text
+Persist.global("plugin.kanban.v1")
+```
+
+Nothing is written to an OpenCode server. State is not synchronized between devices. Session and project identities are server-qualified, so equal IDs from different connected servers cannot collide.
+
+## Assignment semantics
+
+- Automatic rules are evaluated in visible order; the first matching target wins.
+- Moving a card to a configured column stores `{ columnId, statusAtMove }`. Repeated events of the same status type, including retry-attempt changes, preserve the override. A different status type clears it and automatic rules run again.
+- Moving a card to a configured swimlane stores `{ swimlaneId }` without a status dependency. It persists across status changes and reloads.
+- The card menu can return either dimension to Automatic independently.
+- Unmatched is a system fallback, not a manual destination. Cards can be dragged out of it.
+
+## Known limitations
+
+- The UI is registered only for OpenCode's V2/new layout, matching the current titlebar design.
+- A transient status change that happens entirely while the client is closed and returns to the original type before reopening cannot be observed; the stored column override therefore remains.
+- V2 session listing currently requires a full paginated scan per connected server. The board refreshes from server events and also polls as a recovery path.
+- Runtime installation into a stock prebuilt OpenCode binary is not supported; rebuild/run OpenCode from the patched source checkout.

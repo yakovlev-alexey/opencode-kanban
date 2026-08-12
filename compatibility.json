@@ -10,5 +10,6 @@
     "app": "1.18.16",
     "plugin": "1.18.16"
   },
-  "patch": "patches/opencode-kanban.patch"
+  "patch": "patches/opencode-kanban.patch",
+  "sha256": "201fcf4f455d48bde6a6bbf98c1e48f3eb0ef59ef202719a0e6e5e231194228b"
 }

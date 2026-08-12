@@ -60,6 +60,7 @@ fi
 
 expected_commit="$(jq -r '.upstream.commit' "$metadata_file")"
 patch_rel="$(jq -r '.patch' "$metadata_file")"
+expected_sha="$(jq -r '.sha256' "$metadata_file")"
 patch_file="$bundle_dir/$patch_rel"
 head_commit="$(git -C "$checkout" rev-parse HEAD)"
 
@@ -75,7 +76,23 @@ if [[ ! -s "$patch_file" ]]; then
   exit 1
 fi
 
-apply_args=(--binary --whitespace=nowarn)
+if command -v shasum >/dev/null 2>&1; then
+  actual_sha="$(shasum -a 256 "$patch_file" | awk '{print $1}')"
+elif command -v sha256sum >/dev/null 2>&1; then
+  actual_sha="$(sha256sum "$patch_file" | awk '{print $1}')"
+else
+  printf 'shasum or sha256sum is required to verify the patch.\n' >&2
+  exit 1
+fi
+
+if [[ "$actual_sha" != "$expected_sha" ]]; then
+  printf 'Patch checksum mismatch.\n' >&2
+  printf '  expected: %s\n' "$expected_sha" >&2
+  printf '  actual:   %s\n' "$actual_sha" >&2
+  exit 1
+fi
+
+apply_args=(-p0 --binary --whitespace=nowarn)
 if [[ "$reverse" == true ]]; then
   apply_args+=(--reverse)
 fi
@@ -88,4 +105,8 @@ if [[ "$check_only" == true ]]; then
 fi
 
 git -C "$checkout" apply "${apply_args[@]}" "$patch_file"
-printf 'Applied %s to %s.\n' "$patch_rel" "$checkout"
+if [[ "$reverse" == true ]]; then
+  printf 'Reversed %s in %s.\n' "$patch_rel" "$checkout"
+else
+  printf 'Applied %s to %s.\n' "$patch_rel" "$checkout"
+fi

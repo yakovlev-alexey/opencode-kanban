@@ -1,0 +1,1730 @@
+diff --git packages/app/e2e/user-story/kanban.spec.ts packages/app/e2e/user-story/kanban.spec.ts
+new file mode 100644
+index 0000000..007f029
+--- /dev/null
++++ packages/app/e2e/user-story/kanban.spec.ts
+@@ -0,0 +1,105 @@
++import { expect, test } from "@playwright/test"
++import { mockOpenCodeServer } from "../utils/mock-server"
++
++const directory = "C:/OpenCode/KanbanProject"
++const projectID = "proj_kanban"
++const busySessionID = "ses_kanban_busy"
++const retrySessionID = "ses_kanban_retry"
++
++test.use({ viewport: { width: 1440, height: 900 } })
++
++test.beforeEach(async ({ page }) => {
++  const updated = Date.now()
++  await mockOpenCodeServer(page, {
++    protocol: "v2",
++    directory,
++    project: {
++      id: projectID,
++      worktree: directory,
++      vcs: "git",
++      name: "Kanban Project",
++      time: { created: updated, updated },
++      sandboxes: [],
++    },
++    provider: {
++      all: [],
++      connected: [],
++      default: null,
++    },
++    sessions: [
++      {
++        id: busySessionID,
++        projectID,
++        directory,
++        title: "Implement Kanban",
++        time: { created: updated, updated },
++      },
++      {
++        id: retrySessionID,
++        projectID,
++        directory,
++        title: "Retry sync",
++        time: { created: updated - 1_000, updated: updated - 1_000 },
++      },
++    ],
++    sessionStatus: {
++      [busySessionID]: { type: "busy" },
++      [retrySessionID]: { type: "retry", attempt: 1, message: "retrying", next: updated + 10_000 },
++    },
++    pageMessages: () => ({ items: [] }),
++  })
++  await page.addInitScript(() => {
++    localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
++  })
++})
++
++test("moves, persists, configures, and opens Kanban sessions", async ({ page }) => {
++  await page.goto("/kanban")
++
++  await expect(page.getByRole("heading", { name: "Kanban", exact: true })).toBeVisible()
++  const busyCard = page.locator(`[data-session-id="${busySessionID}"]`)
++  const retryCard = page.locator(`[data-session-id="${retrySessionID}"]`)
++  await expect(busyCard).toContainText("Implement Kanban")
++  await expect(retryCard).toContainText("Retry sync")
++  const screenshotDir = process.env.KANBAN_SCREENSHOT_DIR
++  if (screenshotDir) {
++    await page.getByRole("button", { name: "Toggle debug tools" }).click()
++    await page.getByRole("button", { name: "Dismiss Tabs information" }).click()
++    await page.screenshot({ path: `${screenshotDir}/kanban-board-desktop.png`, fullPage: true })
++    await page.setViewportSize({ width: 390, height: 844 })
++    await page.screenshot({ path: `${screenshotDir}/kanban-board-mobile.png`, fullPage: true })
++    await page.setViewportSize({ width: 1440, height: 900 })
++  }
++
++  const doneCell = page.locator('[data-column-id="column:done"][data-swimlane-title="Kanban Project"]')
++  const transfer = await page.evaluateHandle(() => new DataTransfer())
++  await busyCard.dispatchEvent("dragstart", { dataTransfer: transfer })
++  await doneCell.dispatchEvent("dragenter", { dataTransfer: transfer })
++  await doneCell.dispatchEvent("dragover", { dataTransfer: transfer })
++  await doneCell.dispatchEvent("drop", { dataTransfer: transfer })
++  await busyCard.dispatchEvent("dragend", { dataTransfer: transfer })
++  await expect(doneCell.locator(`[data-session-id="${busySessionID}"]`)).toContainText(
++    "column override until status change",
++  )
++
++  await page.getByRole("button", { name: "Configure Kanban" }).click()
++  await expect(page.getByRole("dialog")).toBeVisible()
++  if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/kanban-config-desktop.png`, fullPage: true })
++  await page.getByRole("button", { name: "Add swimlane" }).click()
++  await page.getByRole("textbox", { name: "Swimlane name" }).nth(1).fill("Review")
++  await page.getByRole("button", { name: "Save" }).click()
++
++  const movedCard = doneCell.locator(`[data-session-id="${busySessionID}"]`)
++  await movedCard.getByLabel("Move session").click()
++  await movedCard.getByLabel("Swimlane").selectOption({ label: "Review" })
++  const reviewCell = page.locator('[data-column-id="column:done"][data-swimlane-title="Review"]')
++  await expect(reviewCell.locator(`[data-session-id="${busySessionID}"]`)).toContainText("persistent swimlane override")
++
++  await page.reload()
++  const persistedCard = reviewCell.locator(`[data-session-id="${busySessionID}"]`)
++  await expect(persistedCard).toContainText("Implement Kanban")
++  await expect(persistedCard).toContainText("persistent swimlane override")
++
++  await persistedCard.click()
++  await expect(page).toHaveURL(new RegExp(`/server/.+/session/${busySessionID}$`))
++})
+diff --git packages/app/src/app.tsx packages/app/src/app.tsx
+index 0c95087..04c0d23 100644
+--- packages/app/src/app.tsx
++++ packages/app/src/app.tsx
+@@ -64,6 +64,7 @@ import { ErrorPage } from "./pages/error"
+ import { useCheckServerHealth } from "./utils/server-health"
+ import { legacySessionHref, legacySessionServer, requireServerKey, sessionHref } from "./utils/session-route"
+ import { createSessionLineage } from "@/pages/session/session-lineage"
++import { ClientPluginCommands, ClientPluginProviders, ClientPluginRoutes } from "@/plugins/client-plugin"
+ 
+ import { SessionPage, SessionRouteErrorBoundary, TargetSessionRouteContent } from "@/pages/session"
+ import { NewHome } from "@/pages/home"
+@@ -315,8 +316,11 @@ function SharedProviders(props: ParentProps) {
+     <>
+       <BodyDesignClass />
+       <CommandProvider>
+-        <DesktopCommands />
+-        <HighlightsProvider>{props.children}</HighlightsProvider>
++        <ClientPluginProviders>
++          <DesktopCommands />
++          <ClientPluginCommands />
++          <HighlightsProvider>{props.children}</HighlightsProvider>
++        </ClientPluginProviders>
+       </CommandProvider>
+     </>
+   )
+@@ -639,6 +643,7 @@ function Routes(props: { serverScoped?: JSX.Element }) {
+         <Route path="/" component={NewHome} />
+         <Route path="/:dir/session/:id" component={NewLayoutLegacySessionRedirect} />
+         <Route path="/server/:serverKey/session/:id" component={TargetSessionRoute} />
++        <ClientPluginRoutes />
+       </Show>
+       <Route path="/new-session" component={DraftRoute} />
+     </>
+diff --git packages/app/src/components/titlebar.tsx packages/app/src/components/titlebar.tsx
+index 15d963a..8ce526d 100644
+--- packages/app/src/components/titlebar.tsx
++++ packages/app/src/components/titlebar.tsx
+@@ -39,6 +39,7 @@ import type { PromptSession } from "@/context/prompt"
+ import "./titlebar.css"
+ import { newTabTooltipKeybind } from "./command-tooltip-keybind"
+ import { normalizeSessionInfo } from "@/utils/session"
++import { ClientPluginTitlebarItems } from "@/plugins/client-plugin"
+ 
+ const legacyTitlebarHeight = 40
+ const v2TitlebarHeight = 36
+@@ -395,6 +396,8 @@ export function Titlebar(props: { update?: TitlebarUpdate; debugTools?: { visibl
+                   />
+                 </TooltipV2>
+ 
++                <ClientPluginTitlebarItems />
++
+                 <TitlebarTabStrip
+                   tabs={tabsStore}
+                   currentTab={currentTab}
+diff --git packages/app/src/context/layout.tsx packages/app/src/context/layout.tsx
+index 6235f35..0e95d76 100644
+--- packages/app/src/context/layout.tsx
++++ packages/app/src/context/layout.tsx
+@@ -21,6 +21,7 @@ import { createSessionKeyReader, ensureSessionKey, pruneSessionKeys } from "./la
+ import { requireServerKey } from "@/utils/session-route"
+ import { type DraftTab, useTabs } from "./tabs"
+ import { closeSessionTab, openSessionTab, previewSessionTab, type SessionTabs } from "./layout-tabs"
++import { matchClientPluginRoute } from "@/plugins/client-plugin"
+ 
+ export { createSessionKeyReader, ensureSessionKey, pruneSessionKeys }
+ 
+@@ -91,6 +92,7 @@ export type ReviewPanelSource = "context-button" | "other"
+ 
+ export type LayoutRoute =
+   | { type: "home" }
++  | { type: "client-plugin"; pluginId: string }
+   | { type: "draft"; draftID: string; server?: ServerConnection.Key }
+   | { type: "dir-new-sesssion"; dir: string; dirBase64: string; server?: ServerConnection.Key }
+   | { type: "session"; sessionId: string; server?: ServerConnection.Key }
+@@ -131,6 +133,9 @@ export const currentRoute = (pathname: string, search: string): LayoutRoute => {
+   const parts = pathname.split("/").filter(Boolean)
+   if (parts.length === 0) return { type: "home" }
+ 
++  const pluginId = matchClientPluginRoute(pathname)
++  if (pluginId) return { type: "client-plugin", pluginId }
++
+   if (parts[0] === "new-session") {
+     const draftID = new URLSearchParams(search).get("draftId")
+     if (!draftID) return { type: "home" }
+@@ -168,7 +173,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
+     const location = useLocation()
+     const route = createMemo(() => {
+       const value = currentRoute(location.pathname, location.search)
+-      if (value.type === "home") return value
++      if (value.type === "home" || value.type === "client-plugin") return value
+       if (value.server) return value
+       if (value.type === "draft") {
+         const draft = tabs.store.find((tab): tab is DraftTab => tab.type === "draft" && tab.draftID === value.draftID)
+diff --git packages/app/src/plugins/client-plugin-route.ts packages/app/src/plugins/client-plugin-route.ts
+new file mode 100644
+index 0000000..dad437b
+--- /dev/null
++++ packages/app/src/plugins/client-plugin-route.ts
+@@ -0,0 +1,7 @@
++export const KANBAN_ROUTE = "/kanban"
++
++const routes = [{ path: KANBAN_ROUTE, pluginId: "kanban" }] as const
++
++export function matchClientPluginRoute(pathname: string) {
++  return routes.find((route) => route.path === pathname)?.pluginId
++}
+diff --git packages/app/src/plugins/client-plugin.test.ts packages/app/src/plugins/client-plugin.test.ts
+new file mode 100644
+index 0000000..1f297f1
+--- /dev/null
++++ packages/app/src/plugins/client-plugin.test.ts
+@@ -0,0 +1,10 @@
++import { describe, expect, test } from "bun:test"
++import { matchClientPluginRoute } from "./client-plugin-route"
++
++describe("client plugin registry", () => {
++  test("matches the bundled Kanban route exactly", () => {
++    expect(matchClientPluginRoute("/kanban")).toBe("kanban")
++    expect(matchClientPluginRoute("/kanban/other")).toBeUndefined()
++    expect(matchClientPluginRoute("/")).toBeUndefined()
++  })
++})
+diff --git packages/app/src/plugins/client-plugin.tsx packages/app/src/plugins/client-plugin.tsx
+new file mode 100644
+index 0000000..067c436
+--- /dev/null
++++ packages/app/src/plugins/client-plugin.tsx
+@@ -0,0 +1,61 @@
++import { Route } from "@solidjs/router"
++import { Dynamic } from "solid-js/web"
++import type { Component, JSX, ParentProps } from "solid-js"
++import { For } from "solid-js"
++import { kanbanPlugin } from "./kanban"
++export { matchClientPluginRoute } from "./client-plugin-route"
++
++export type ClientPluginRoute = {
++  path: string
++  component: Component
++}
++
++export type ClientPluginDefinition = {
++  id: string
++  Provider?: Component<ParentProps>
++  routes?: ClientPluginRoute[]
++  TitlebarItem?: Component
++  Commands?: Component
++}
++
++const clientPlugins = [kanbanPlugin] satisfies ClientPluginDefinition[]
++
++export function ClientPluginProviders(props: ParentProps) {
++  const providers = clientPlugins.flatMap((plugin) => (plugin.Provider ? [plugin.Provider] : []))
++
++  const ProviderAt = (providerProps: { index: number }): JSX.Element => {
++    const Provider = providers[providerProps.index]
++    if (!Provider) return props.children
++    return (
++      <Dynamic component={Provider}>
++        <ProviderAt index={providerProps.index + 1} />
++      </Dynamic>
++    )
++  }
++
++  return <ProviderAt index={0} />
++}
++
++export function ClientPluginRoutes() {
++  return (
++    <For each={clientPlugins.flatMap((plugin) => plugin.routes ?? [])}>
++      {(route) => <Route path={route.path} component={route.component} />}
++    </For>
++  )
++}
++
++export function ClientPluginTitlebarItems() {
++  return (
++    <For each={clientPlugins.flatMap((plugin) => (plugin.TitlebarItem ? [plugin.TitlebarItem] : []))}>
++      {(Item) => <Dynamic component={Item} />}
++    </For>
++  )
++}
++
++export function ClientPluginCommands() {
++  return (
++    <For each={clientPlugins.flatMap((plugin) => (plugin.Commands ? [plugin.Commands] : []))}>
++      {(Commands) => <Dynamic component={Commands} />}
++    </For>
++  )
++}
+diff --git packages/app/src/plugins/kanban/commands.tsx packages/app/src/plugins/kanban/commands.tsx
+new file mode 100644
+index 0000000..9fb2aa0
+--- /dev/null
++++ packages/app/src/plugins/kanban/commands.tsx
+@@ -0,0 +1,27 @@
++import { useNavigate } from "@solidjs/router"
++import { useCommand } from "@/context/command"
++import { useLanguage } from "@/context/language"
++import { useSettings } from "@/context/settings"
++import { useKanbanCopy } from "./copy"
++
++export function KanbanCommands() {
++  const command = useCommand()
++  const language = useLanguage()
++  const copy = useKanbanCopy()
++  const settings = useSettings()
++  const navigate = useNavigate()
++
++  command.register("plugin-kanban", () => {
++    if (!settings.general.newLayoutDesigns()) return []
++    return [
++      {
++        id: "kanban.open",
++        title: copy("kanban.command.open"),
++        category: language.t("command.category.view"),
++        onSelect: () => navigate("/kanban"),
++      },
++    ]
++  })
++
++  return null
++}
+diff --git packages/app/src/plugins/kanban/config-dialog.tsx packages/app/src/plugins/kanban/config-dialog.tsx
+new file mode 100644
+index 0000000..7671085
+--- /dev/null
++++ packages/app/src/plugins/kanban/config-dialog.tsx
+@@ -0,0 +1,307 @@
++import { Button } from "@opencode-ai/ui/button"
++import { useDialog } from "@opencode-ai/ui/context/dialog"
++import { Dialog } from "@opencode-ai/ui/dialog"
++import { Switch } from "@opencode-ai/ui/switch"
++import { For, Show } from "solid-js"
++import { createStore, produce } from "solid-js/store"
++import { useLanguage } from "@/context/language"
++import { uuid } from "@/utils/uuid"
++import { useKanbanCopy } from "./copy"
++import { useKanban } from "./context"
++import type { KanbanColumn, KanbanStatus, KanbanSwimlane } from "./types"
++
++function reorder<T>(items: T[], from: number, to: number) {
++  if (from === to || from < 0 || to < 0 || from >= items.length || to >= items.length) return items
++  const next = items.slice()
++  const [item] = next.splice(from, 1)
++  if (item !== undefined) next.splice(to, 0, item)
++  return next
++}
++
++function OrderButtons(props: { index: number; length: number; onMove: (to: number) => void }) {
++  const copy = useKanbanCopy()
++  return (
++    <div class="flex shrink-0 gap-1">
++      <button
++        type="button"
++        class="h-7 w-7 rounded hover:bg-v2-overlay-simple-overlay-hover disabled:opacity-30"
++        disabled={props.index === 0}
++        onClick={() => props.onMove(props.index - 1)}
++        aria-label={copy("kanban.config.moveUp")}
++      >
++        ↑
++      </button>
++      <button
++        type="button"
++        class="h-7 w-7 rounded hover:bg-v2-overlay-simple-overlay-hover disabled:opacity-30"
++        disabled={props.index === props.length - 1}
++        onClick={() => props.onMove(props.index + 1)}
++        aria-label={copy("kanban.config.moveDown")}
++      >
++        ↓
++      </button>
++    </div>
++  )
++}
++
++export function KanbanConfigDialog() {
++  const kanban = useKanban()
++  const dialog = useDialog()
++  const language = useLanguage()
++  const copy = useKanbanCopy()
++  const [draft, setDraft] = createStore({
++    columns: kanban.config.columns.map((column) => ({ ...column, rules: column.rules.map((rule) => ({ ...rule })) })),
++    swimlanes: kanban.config.swimlanes.map((swimlane) => ({
++      ...swimlane,
++      rules: swimlane.rules.map((rule) => ({ ...rule })),
++    })),
++    prefs: { ...kanban.config.prefs },
++  })
++  let draggedColumn = -1
++  let draggedSwimlane = -1
++
++  const moveColumn = (from: number, to: number) => setDraft("columns", reorder(draft.columns, from, to))
++  const moveSwimlane = (from: number, to: number) => setDraft("swimlanes", reorder(draft.swimlanes, from, to))
++
++  const toggleStatus = (index: number, status: KanbanStatus, checked: boolean) => {
++    setDraft(
++      "columns",
++      index,
++      "rules",
++      produce((rules) => {
++        const current = rules.findIndex((rule) => rule.status === status)
++        if (checked && current === -1) rules.push({ status })
++        if (!checked && current !== -1) rules.splice(current, 1)
++      }),
++    )
++  }
++
++  const toggleProject = (index: number, projectKey: string, checked: boolean) => {
++    setDraft(
++      "swimlanes",
++      index,
++      "rules",
++      produce((rules) => {
++        const current = rules.findIndex((rule) => rule.projectKey === projectKey)
++        if (checked && current === -1) rules.push({ projectKey })
++        if (!checked && current !== -1) rules.splice(current, 1)
++      }),
++    )
++  }
++
++  const save = () => {
++    kanban.actions.setColumns(draft.columns as KanbanColumn[])
++    kanban.actions.setSwimlanes(draft.swimlanes as KanbanSwimlane[])
++    kanban.actions.setAgeDays(draft.prefs.ageDays)
++    kanban.actions.setIncludeSubagents(draft.prefs.includeSubagents)
++    dialog.close()
++  }
++
++  return (
++    <Dialog title={copy("kanban.config.title")} description={copy("kanban.config.description")} size="x-large">
++      <div class="flex max-h-[72vh] flex-col gap-6 overflow-y-auto px-6 pb-5 text-v2-text-text-base">
++        <section class="flex flex-col gap-3" aria-labelledby="kanban-columns-heading">
++          <div class="flex items-center justify-between gap-4">
++            <div>
++              <h2 id="kanban-columns-heading" class="text-14-medium">
++                {copy("kanban.config.columns")}
++              </h2>
++              <p class="text-12-regular text-v2-text-text-muted">{copy("kanban.config.firstMatch")}</p>
++            </div>
++            <Button
++              size="small"
++              variant="secondary"
++              onClick={() =>
++                setDraft("columns", draft.columns.length, {
++                  id: `column:${uuid()}`,
++                  title: copy("kanban.config.newColumn"),
++                  rules: [],
++                })
++              }
++            >
++              {copy("kanban.config.addColumn")}
++            </Button>
++          </div>
++          <div class="flex flex-col gap-2">
++            <For each={draft.columns}>
++              {(column, index) => (
++                <div
++                  draggable
++                  onDragStart={() => (draggedColumn = index())}
++                  onDragOver={(event) => event.preventDefault()}
++                  onDrop={() => moveColumn(draggedColumn, index())}
++                  class="rounded-lg border border-v2-border-border-muted bg-v2-background-bg-layer-01 p-3"
++                >
++                  <div class="flex items-center gap-2">
++                    <span aria-hidden="true" class="cursor-grab text-v2-text-text-faint">
++                      ⋮⋮
++                    </span>
++                    <input
++                      class="min-w-0 flex-1 rounded border border-v2-border-border-muted bg-v2-background-bg-base px-2 py-1.5 text-13-regular outline-none focus:border-v2-border-border-strong"
++                      value={column.title}
++                      onInput={(event) => setDraft("columns", index(), "title", event.currentTarget.value)}
++                      aria-label={copy("kanban.config.columnName")}
++                    />
++                    <OrderButtons
++                      index={index()}
++                      length={draft.columns.length}
++                      onMove={(to) => moveColumn(index(), to)}
++                    />
++                    <button
++                      type="button"
++                      class="rounded px-2 py-1 text-12-regular text-v2-state-fg-danger hover:bg-v2-overlay-simple-overlay-hover"
++                      onClick={() => setDraft("columns", (items) => items.filter((item) => item.id !== column.id))}
++                    >
++                      {copy("kanban.config.remove")}
++                    </button>
++                  </div>
++                  <fieldset class="mt-3 flex flex-wrap gap-x-5 gap-y-2">
++                    <legend class="mb-1 text-12-regular text-v2-text-text-muted">
++                      {copy("kanban.config.statusRules")}
++                    </legend>
++                    <For each={["busy", "retry", "idle"] as const}>
++                      {(status) => (
++                        <label class="flex items-center gap-2 text-12-regular">
++                          <input
++                            type="checkbox"
++                            checked={column.rules.some((rule) => rule.status === status)}
++                            onChange={(event) => toggleStatus(index(), status, event.currentTarget.checked)}
++                          />
++                          {copy(`kanban.status.${status}`)}
++                        </label>
++                      )}
++                    </For>
++                  </fieldset>
++                  <Show when={column.rules.length === 0}>
++                    <p class="mt-2 text-12-regular text-v2-text-text-faint">{copy("kanban.config.manualOnly")}</p>
++                  </Show>
++                </div>
++              )}
++            </For>
++          </div>
++        </section>
++
++        <section
++          class="flex flex-col gap-3 border-t border-v2-border-border-muted pt-5"
++          aria-labelledby="kanban-lanes-heading"
++        >
++          <div class="flex items-center justify-between gap-4">
++            <div>
++              <h2 id="kanban-lanes-heading" class="text-14-medium">
++                {copy("kanban.config.swimlanes")}
++              </h2>
++              <p class="text-12-regular text-v2-text-text-muted">{copy("kanban.config.laneOverride")}</p>
++            </div>
++            <Button
++              size="small"
++              variant="secondary"
++              onClick={() =>
++                setDraft("swimlanes", draft.swimlanes.length, {
++                  id: `swimlane:${uuid()}`,
++                  title: copy("kanban.config.newSwimlane"),
++                  rules: [],
++                })
++              }
++            >
++              {copy("kanban.config.addSwimlane")}
++            </Button>
++          </div>
++          <div class="flex flex-col gap-2">
++            <For each={draft.swimlanes}>
++              {(swimlane, index) => (
++                <div
++                  draggable
++                  onDragStart={() => (draggedSwimlane = index())}
++                  onDragOver={(event) => event.preventDefault()}
++                  onDrop={() => moveSwimlane(draggedSwimlane, index())}
++                  class="rounded-lg border border-v2-border-border-muted bg-v2-background-bg-layer-01 p-3"
++                >
++                  <div class="flex items-center gap-2">
++                    <span aria-hidden="true" class="cursor-grab text-v2-text-text-faint">
++                      ⋮⋮
++                    </span>
++                    <input
++                      class="min-w-0 flex-1 rounded border border-v2-border-border-muted bg-v2-background-bg-base px-2 py-1.5 text-13-regular outline-none focus:border-v2-border-border-strong"
++                      value={swimlane.title}
++                      onInput={(event) => setDraft("swimlanes", index(), "title", event.currentTarget.value)}
++                      aria-label={copy("kanban.config.swimlaneName")}
++                    />
++                    <OrderButtons
++                      index={index()}
++                      length={draft.swimlanes.length}
++                      onMove={(to) => moveSwimlane(index(), to)}
++                    />
++                    <button
++                      type="button"
++                      class="rounded px-2 py-1 text-12-regular text-v2-state-fg-danger hover:bg-v2-overlay-simple-overlay-hover"
++                      onClick={() => setDraft("swimlanes", (items) => items.filter((item) => item.id !== swimlane.id))}
++                    >
++                      {copy("kanban.config.remove")}
++                    </button>
++                  </div>
++                  <fieldset class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
++                    <legend class="mb-1 text-12-regular text-v2-text-text-muted">
++                      {copy("kanban.config.projectRules")}
++                    </legend>
++                    <For each={kanban.projects()}>
++                      {(project) => (
++                        <label class="flex min-w-0 items-center gap-2 text-12-regular">
++                          <input
++                            type="checkbox"
++                            checked={swimlane.rules.some((rule) => rule.projectKey === project.key)}
++                            onChange={(event) => toggleProject(index(), project.key, event.currentTarget.checked)}
++                          />
++                          <span class="truncate">{project.title}</span>
++                        </label>
++                      )}
++                    </For>
++                  </fieldset>
++                  <Show when={swimlane.rules.length === 0}>
++                    <p class="mt-2 text-12-regular text-v2-text-text-faint">{copy("kanban.config.manualOnly")}</p>
++                  </Show>
++                </div>
++              )}
++            </For>
++          </div>
++        </section>
++
++        <section class="flex flex-col gap-3 border-t border-v2-border-border-muted pt-5">
++          <h2 class="text-14-medium">{copy("kanban.config.sessions")}</h2>
++          <label class="flex items-center justify-between gap-4 text-13-regular">
++            {copy("kanban.config.age")}
++            <select
++              class="rounded border border-v2-border-border-muted bg-v2-background-bg-base px-2 py-1.5"
++              value={draft.prefs.ageDays ?? "all"}
++              onChange={(event) => {
++                const value = event.currentTarget.value
++                const ageDays = value === "30" ? 30 : value === "90" ? 90 : value === "180" ? 180 : null
++                setDraft("prefs", "ageDays", ageDays)
++              }}
++            >
++              <option value="30">{copy("kanban.config.days", { count: 30 })}</option>
++              <option value="90">{copy("kanban.config.days", { count: 90 })}</option>
++              <option value="180">{copy("kanban.config.days", { count: 180 })}</option>
++              <option value="all">{copy("kanban.config.allTime")}</option>
++            </select>
++          </label>
++          <label class="flex items-center justify-between gap-4 text-13-regular">
++            {copy("kanban.config.includeSubagents")}
++            <Switch
++              checked={draft.prefs.includeSubagents}
++              onChange={(checked) => setDraft("prefs", "includeSubagents", checked)}
++            />
++          </label>
++        </section>
++
++        <div class="flex justify-end gap-2 border-t border-v2-border-border-muted pt-4">
++          <Button variant="ghost" size="large" onClick={() => dialog.close()}>
++            {language.t("common.cancel")}
++          </Button>
++          <Button variant="primary" size="large" onClick={save}>
++            {language.t("common.save")}
++          </Button>
++        </div>
++      </div>
++    </Dialog>
++  )
++}
+diff --git packages/app/src/plugins/kanban/context.tsx packages/app/src/plugins/kanban/context.tsx
+new file mode 100644
+index 0000000..deecf9e
+--- /dev/null
++++ packages/app/src/plugins/kanban/context.tsx
+@@ -0,0 +1,244 @@
++import { createSimpleContext } from "@opencode-ai/ui/context"
++import { useQueries } from "@tanstack/solid-query"
++import { createEffect, createMemo, onCleanup, type ParentProps } from "solid-js"
++import { createStore, produce, reconcile } from "solid-js/store"
++import { useGlobal } from "@/context/global"
++import { ServerConnection, serverName } from "@/context/server"
++import { Persist, persisted } from "@/utils/persist"
++import { loadKanbanSessions, sessionWithinAge } from "./data"
++import { moveKanbanSession, pruneExpiredColumnOverrides } from "./placement"
++import {
++  emptyKanbanConfig,
++  qualifiedKey,
++  seedKanbanConfig,
++  type KanbanColumn,
++  type KanbanConfig,
++  type KanbanProject,
++  type KanbanSession,
++  type KanbanSwimlane,
++} from "./types"
++
++const projectTitle = (worktree: string, name?: string) =>
++  name ||
++  worktree
++    .replace(/[\\/]+$/, "")
++    .split(/[\\/]/)
++    .at(-1) ||
++  worktree
++
++export const { use: useKanban, provider: KanbanContextProvider } = createSimpleContext({
++  name: "Kanban",
++  gate: false,
++  init: () => {
++    const global = useGlobal()
++    const [config, setConfig, , ready] = persisted(
++      Persist.global("plugin.kanban.v1"),
++      createStore<KanbanConfig>(emptyKanbanConfig()),
++    )
++
++    const rows = createMemo(() =>
++      global.servers.list().map((conn) => ({
++        conn,
++        key: ServerConnection.key(conn),
++        ctx: global.ensureServerCtx(conn),
++      })),
++    )
++    const projects = createMemo<KanbanProject[]>(() =>
++      rows().flatMap(({ key, ctx }) => {
++        const byKey = new Map(
++          [...ctx.sync.data.project, ...ctx.projects.list()].map(
++            (project) => [project.id ?? project.worktree, project] as const,
++          ),
++        )
++        return [...byKey.values()].map((project) => ({
++          key: qualifiedKey(key, project.id ?? project.worktree),
++          server: key,
++          id: project.id,
++          worktree: project.worktree,
++          title: projectTitle(project.worktree, project.name),
++        }))
++      }),
++    )
++    const projectByServerAndID = createMemo(
++      () =>
++        new Map(
++          projects().flatMap((project) =>
++            project.id ? [[qualifiedKey(project.server, project.id), project] as const] : [],
++          ),
++        ),
++    )
++    const projectByServerAndDirectory = createMemo(
++      () => new Map(projects().map((project) => [qualifiedKey(project.server, project.worktree), project] as const)),
++    )
++
++    const loads = useQueries(() => ({
++      queries: rows().map(({ key, ctx }) => ({
++        queryKey: ["plugin", "kanban", "sessions", key, config.prefs.includeSubagents] as const,
++        queryFn: ({ signal }: { signal: AbortSignal }) =>
++          loadKanbanSessions(
++            (input, options) => ctx.sdk.client.v2.session.list(input, options),
++            config.prefs.includeSubagents,
++            signal,
++          ),
++        retry: false,
++        staleTime: 30_000,
++        refetchOnMount: true,
++        refetchOnReconnect: true,
++        refetchInterval: 30_000,
++      })),
++    }))
++    const statusLoads = useQueries(() => ({
++      queries: rows().map(({ key, ctx }) => ({
++        queryKey: ["plugin", "kanban", "statuses", key] as const,
++        queryFn: () => ctx.sdk.client.session.status().then((response) => response.data ?? {}),
++        retry: false,
++        staleTime: 5_000,
++        refetchOnMount: true,
++        refetchOnReconnect: true,
++        refetchInterval: 5_000,
++      })),
++    }))
++    const [eventStatuses, setEventStatuses] = createStore<Record<string, KanbanSession["status"] | undefined>>({})
++
++    createEffect(() => {
++      const disposers = rows().map(({ key, ctx }, index) =>
++        ctx.sdk.event.listen((entry) => {
++          const event = entry.details
++          if (event.type === "session.status") {
++            const status = event.properties.status.type
++            setEventStatuses(qualifiedKey(key, event.properties.sessionID), status)
++          }
++          if (
++            event.type === "session.created" ||
++            event.type === "session.updated" ||
++            event.type === "session.deleted" ||
++            event.type === "session.next.moved"
++          ) {
++            void loads[index]?.refetch()
++          }
++        }),
++      )
++      onCleanup(() => disposers.forEach((dispose) => dispose()))
++    })
++
++    const sessions = createMemo<KanbanSession[]>(() =>
++      rows().flatMap(({ conn, key, ctx }, index) =>
++        (loads[index]?.data ?? []).flatMap((session) => {
++          if (!sessionWithinAge(session, config.prefs.ageDays)) return []
++          const project =
++            (session.projectID && projectByServerAndID().get(qualifiedKey(key, session.projectID))) ||
++            projectByServerAndDirectory().get(qualifiedKey(key, session.directory))
++          const eventStatus = eventStatuses[qualifiedKey(key, session.id)]
++          const queriedStatus = statusLoads[index]?.data?.[session.id]?.type
++          const syncedStatus = ctx.sync.session.data.session_status[session.id]?.type
++          const rawStatus = eventStatus ?? queriedStatus ?? syncedStatus
++          const status = rawStatus === "busy" || rawStatus === "retry" ? rawStatus : "idle"
++          return [
++            {
++              key: qualifiedKey(key, session.id),
++              server: key,
++              serverName: serverName(conn),
++              session,
++              status,
++              project,
++            },
++          ]
++        }),
++      ),
++    )
++    const settled = createMemo(
++      () =>
++        loads.length === rows().length &&
++        loads.every((load) => !load.isPending) &&
++        rows().every(({ ctx }) => ctx.sync.ready),
++    )
++    const errors = createMemo(() =>
++      rows().flatMap((row, index) => {
++        const error = loads[index]?.error ?? statusLoads[index]?.error
++        return error ? [{ server: row.key, name: serverName(row.conn), error }] : []
++      }),
++    )
++
++    createEffect(() => {
++      if (!ready() || config.initialized || !settled()) return
++      setConfig(reconcile(seedKanbanConfig(projects())))
++    })
++
++    createEffect(() => {
++      if (!ready() || !config.initialized || !settled()) return
++      const next = pruneExpiredColumnOverrides(config, sessions())
++      if (JSON.stringify(next) === JSON.stringify(config.assignments)) return
++      setConfig("assignments", reconcile(next))
++    })
++
++    const removeAssignmentPart = (key: string, part: "column" | "swimlane") => {
++      setConfig(
++        "assignments",
++        produce((assignments) => {
++          const assignment = assignments[key]
++          if (!assignment) return
++          delete assignment[part]
++          if (!assignment.column && !assignment.swimlane) delete assignments[key]
++        }),
++      )
++    }
++
++    return {
++      config,
++      ready,
++      sessions,
++      projects,
++      settled,
++      errors,
++      actions: {
++        move(item: KanbanSession, destination: { columnId?: string; swimlaneId?: string }) {
++          setConfig("assignments", item.key, moveKanbanSession(config, item, destination))
++        },
++        resetColumn(key: string) {
++          removeAssignmentPart(key, "column")
++        },
++        resetSwimlane(key: string) {
++          removeAssignmentPart(key, "swimlane")
++        },
++        setColumns(columns: KanbanColumn[]) {
++          setConfig("columns", reconcile(columns))
++          const ids = new Set(columns.map((column) => column.id))
++          setConfig(
++            "assignments",
++            produce((assignments) => {
++              for (const [key, assignment] of Object.entries(assignments)) {
++                if (!assignment?.column || ids.has(assignment.column.columnId)) continue
++                delete assignment.column
++                if (!assignment.swimlane) delete assignments[key]
++              }
++            }),
++          )
++        },
++        setSwimlanes(swimlanes: KanbanSwimlane[]) {
++          setConfig("swimlanes", reconcile(swimlanes))
++          const ids = new Set(swimlanes.map((swimlane) => swimlane.id))
++          setConfig(
++            "assignments",
++            produce((assignments) => {
++              for (const [key, assignment] of Object.entries(assignments)) {
++                if (!assignment?.swimlane || ids.has(assignment.swimlane.swimlaneId)) continue
++                delete assignment.swimlane
++                if (!assignment.column) delete assignments[key]
++              }
++            }),
++          )
++        },
++        setAgeDays(ageDays: KanbanConfig["prefs"]["ageDays"]) {
++          setConfig("prefs", "ageDays", ageDays)
++        },
++        setIncludeSubagents(include: boolean) {
++          setConfig("prefs", "includeSubagents", include)
++        },
++      },
++    }
++  },
++})
++
++export function KanbanProvider(props: ParentProps) {
++  return <KanbanContextProvider>{props.children}</KanbanContextProvider>
++}
+diff --git packages/app/src/plugins/kanban/copy.ts packages/app/src/plugins/kanban/copy.ts
+new file mode 100644
+index 0000000..3937048
+--- /dev/null
++++ packages/app/src/plugins/kanban/copy.ts
+@@ -0,0 +1,112 @@
++import { useLanguage } from "@/context/language"
++
++const english = {
++  "kanban.title": "Kanban",
++  "kanban.command.open": "Open Kanban",
++  "kanban.loading": "Loading sessions…",
++  "kanban.sessionCount": "{{count}} sessions",
++  "kanban.partialFailure": "Some servers could not be loaded: {{servers}}",
++  "kanban.empty.title": "No sessions to show",
++  "kanban.empty.description": "Try a wider time range or connect an OpenCode server with sessions.",
++  "kanban.unmatchedColumn": "Unmatched column",
++  "kanban.unmatchedSwimlane": "Unmatched swimlane",
++  "kanban.unmatchedProject": "Unmatched project",
++  "kanban.swimlanesAndColumns": "Swimlanes / columns",
++  "kanban.column": "Column",
++  "kanban.swimlane": "Swimlane",
++  "kanban.auto": "Automatic",
++  "kanban.override.column": "column override until status change",
++  "kanban.override.swimlane": "persistent swimlane override",
++  "kanban.card.open": "Open session {{title}}",
++  "kanban.card.move": "Move session",
++  "kanban.status.busy": "Busy",
++  "kanban.status.retry": "Retry",
++  "kanban.status.idle": "Idle",
++  "kanban.config.title": "Configure Kanban",
++  "kanban.config.description":
++    "Ordered rules use the first matching column or swimlane. Cards can still be moved manually.",
++  "kanban.config.columns": "Columns",
++  "kanban.config.swimlanes": "Swimlanes",
++  "kanban.config.sessions": "Sessions",
++  "kanban.config.firstMatch": "Drag to set priority. The first matching status rule wins.",
++  "kanban.config.laneOverride":
++    "Project rules are automatic; a manual swimlane move persists until returned to Automatic.",
++  "kanban.config.addColumn": "Add column",
++  "kanban.config.addSwimlane": "Add swimlane",
++  "kanban.config.newColumn": "New column",
++  "kanban.config.newSwimlane": "New swimlane",
++  "kanban.config.columnName": "Column name",
++  "kanban.config.swimlaneName": "Swimlane name",
++  "kanban.config.statusRules": "Automatic status rules",
++  "kanban.config.projectRules": "Automatic project rules",
++  "kanban.config.manualOnly": "Manual only — no automatic rule",
++  "kanban.config.moveUp": "Move up",
++  "kanban.config.moveDown": "Move down",
++  "kanban.config.remove": "Remove",
++  "kanban.config.age": "Updated within",
++  "kanban.config.days": "{{count}} days",
++  "kanban.config.allTime": "All time",
++  "kanban.config.includeSubagents": "Include child/subagent sessions",
++} as const
++
++type KanbanCopyKey = keyof typeof english
++
++const russian: Record<KanbanCopyKey, string> = {
++  "kanban.title": "Kanban",
++  "kanban.command.open": "Открыть Kanban",
++  "kanban.loading": "Загружаем сессии…",
++  "kanban.sessionCount": "Сессий: {{count}}",
++  "kanban.partialFailure": "Не удалось загрузить некоторые серверы: {{servers}}",
++  "kanban.empty.title": "Нет сессий для отображения",
++  "kanban.empty.description": "Выберите больший период или подключите сервер OpenCode с сессиями.",
++  "kanban.unmatchedColumn": "Без подходящей колонки",
++  "kanban.unmatchedSwimlane": "Без подходящего свимлейна",
++  "kanban.unmatchedProject": "Проект не определён",
++  "kanban.swimlanesAndColumns": "Свимлейны / колонки",
++  "kanban.column": "Колонка",
++  "kanban.swimlane": "Свимлейн",
++  "kanban.auto": "Автоматически",
++  "kanban.override.column": "колонка до смены статуса",
++  "kanban.override.swimlane": "постоянный свимлейн",
++  "kanban.card.open": "Открыть сессию {{title}}",
++  "kanban.card.move": "Переместить сессию",
++  "kanban.status.busy": "В работе",
++  "kanban.status.retry": "Повтор",
++  "kanban.status.idle": "Готово",
++  "kanban.config.title": "Настроить Kanban",
++  "kanban.config.description":
++    "Правила применяются по порядку: используется первая подходящая колонка или свимлейн. Карточки можно перемещать вручную.",
++  "kanban.config.columns": "Колонки",
++  "kanban.config.swimlanes": "Свимлейны",
++  "kanban.config.sessions": "Сессии",
++  "kanban.config.firstMatch": "Перетаскивайте для изменения приоритета. Срабатывает первое правило статуса.",
++  "kanban.config.laneOverride":
++    "Правила проектов работают автоматически; ручной перенос в свимлейн сохраняется до возврата в автоматический режим.",
++  "kanban.config.addColumn": "Добавить колонку",
++  "kanban.config.addSwimlane": "Добавить свимлейн",
++  "kanban.config.newColumn": "Новая колонка",
++  "kanban.config.newSwimlane": "Новый свимлейн",
++  "kanban.config.columnName": "Название колонки",
++  "kanban.config.swimlaneName": "Название свимлейна",
++  "kanban.config.statusRules": "Автоматические правила статуса",
++  "kanban.config.projectRules": "Автоматические правила проекта",
++  "kanban.config.manualOnly": "Только вручную — автоматических правил нет",
++  "kanban.config.moveUp": "Переместить выше",
++  "kanban.config.moveDown": "Переместить ниже",
++  "kanban.config.remove": "Удалить",
++  "kanban.config.age": "Обновлены за",
++  "kanban.config.days": "{{count}} дней",
++  "kanban.config.allTime": "Всё время",
++  "kanban.config.includeSubagents": "Показывать дочерние сессии и субагентов",
++}
++
++export function useKanbanCopy() {
++  const language = useLanguage()
++  return (key: KanbanCopyKey, params?: Record<string, string | number>) => {
++    const dictionary = language.locale() === "ru" ? russian : english
++    return Object.entries(params ?? {}).reduce(
++      (value, [name, replacement]) => value.replaceAll(`{{${name}}}`, String(replacement)),
++      dictionary[key] as string,
++    )
++  }
++}
+diff --git packages/app/src/plugins/kanban/data.test.ts packages/app/src/plugins/kanban/data.test.ts
+new file mode 100644
+index 0000000..3a1db4d
+--- /dev/null
++++ packages/app/src/plugins/kanban/data.test.ts
+@@ -0,0 +1,38 @@
++import { describe, expect, test } from "bun:test"
++import type { SessionV2Info } from "@opencode-ai/sdk/v2/client"
++import { loadKanbanSessions, normalizeKanbanSession, sessionWithinAge } from "./data"
++
++const raw = (id: string, parentID?: string): SessionV2Info => ({
++  id,
++  projectID: "project",
++  parentID,
++  title: id,
++  location: { directory: "/repo" },
++  subpath: "",
++  cost: 0,
++  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
++  agent: "build",
++  model: { id: "model", providerID: "provider" },
++  time: { created: 100, updated: 200 },
++})
++
++describe("Kanban session loading", () => {
++  test("excludes child sessions unless requested", () => {
++    expect(normalizeKanbanSession(raw("child", "parent"), false)).toEqual([])
++    expect(normalizeKanbanSession(raw("child", "parent"), true)[0]?.id).toBe("child")
++  })
++
++  test("loads a V2 page", async () => {
++    const result = await loadKanbanSessions(
++      async () => ({ data: { data: [raw("root"), raw("child", "root")], cursor: {} } }),
++      false,
++    )
++    expect(result.map((item) => item.id)).toEqual(["root"])
++  })
++
++  test("filters by update age", () => {
++    const [item] = normalizeKanbanSession(raw("root"), false)
++    expect(sessionWithinAge(item, null, 1_000)).toBe(true)
++    expect(sessionWithinAge(item, 30, 31 * 24 * 60 * 60 * 1_000)).toBe(false)
++  })
++})
+diff --git packages/app/src/plugins/kanban/data.ts packages/app/src/plugins/kanban/data.ts
+new file mode 100644
+index 0000000..c1aa89d
+--- /dev/null
++++ packages/app/src/plugins/kanban/data.ts
+@@ -0,0 +1,55 @@
++import type { Session, SessionV2Info, V2SessionListResponse } from "@opencode-ai/sdk/v2/client"
++
++const PAGE_LIMIT = 5_000
++
++type SessionPage = { data?: V2SessionListResponse }
++
++export async function loadKanbanSessions(
++  list: (
++    input: { limit: number; order: "desc"; cursor?: string },
++    options: { signal?: AbortSignal },
++  ) => Promise<SessionPage>,
++  includeSubagents: boolean,
++  signal?: AbortSignal,
++) {
++  const sessions: Session[] = []
++  let cursor: string | undefined
++
++  for (;;) {
++    const response = await list({ limit: PAGE_LIMIT, order: "desc", ...(cursor ? { cursor } : {}) }, { signal })
++    const page = response.data
++    if (!page) throw new Error("OpenCode returned an empty session page")
++    sessions.push(...page.data.flatMap((item) => normalizeKanbanSession(item, includeSubagents)))
++    if (page.data.length < PAGE_LIMIT || !page.cursor.next) return sessions
++    cursor = page.cursor.next
++  }
++}
++
++export function normalizeKanbanSession(session: SessionV2Info, includeSubagents: boolean): Session[] {
++  if (typeof session.time.archived === "number") return []
++  if (!includeSubagents && session.parentID) return []
++  return [
++    {
++      id: session.id,
++      slug: session.id,
++      projectID: session.projectID,
++      workspaceID: session.location.workspaceID,
++      directory: session.location.directory,
++      path: session.subpath,
++      parentID: session.parentID,
++      cost: session.cost,
++      tokens: session.tokens,
++      title: session.title,
++      agent: session.agent,
++      model: session.model,
++      version: "",
++      time: session.time,
++    },
++  ]
++}
++
++export function sessionWithinAge(session: Session, ageDays: number | null, now = Date.now()) {
++  if (ageDays === null) return true
++  const updated = session.time.updated ?? session.time.created
++  return updated >= now - ageDays * 24 * 60 * 60 * 1_000
++}
+diff --git packages/app/src/plugins/kanban/index.ts packages/app/src/plugins/kanban/index.ts
+new file mode 100644
+index 0000000..76bbc44
+--- /dev/null
++++ packages/app/src/plugins/kanban/index.ts
+@@ -0,0 +1,14 @@
++import type { ClientPluginDefinition } from "../client-plugin"
++import { KANBAN_ROUTE } from "../client-plugin-route"
++import { KanbanCommands } from "./commands"
++import { KanbanProvider } from "./context"
++import { KanbanPage } from "./page"
++import { KanbanTitlebarItem } from "./titlebar-item"
++
++export const kanbanPlugin = {
++  id: "kanban",
++  Provider: KanbanProvider,
++  routes: [{ path: KANBAN_ROUTE, component: KanbanPage }],
++  TitlebarItem: KanbanTitlebarItem,
++  Commands: KanbanCommands,
++} satisfies ClientPluginDefinition
+diff --git packages/app/src/plugins/kanban/page.tsx packages/app/src/plugins/kanban/page.tsx
+new file mode 100644
+index 0000000..6473195
+--- /dev/null
++++ packages/app/src/plugins/kanban/page.tsx
+@@ -0,0 +1,309 @@
++import { useDialog } from "@opencode-ai/ui/context/dialog"
++import { Icon as IconV2 } from "@opencode-ai/ui/v2/icon"
++import { IconButtonV2 } from "@opencode-ai/ui/v2/icon-button-v2"
++import { createMemo, createSignal, For, Show } from "solid-js"
++import { useLanguage } from "@/context/language"
++import { useTabs } from "@/context/tabs"
++import { KanbanConfigDialog } from "./config-dialog"
++import { useKanbanCopy } from "./copy"
++import { useKanban } from "./context"
++import { placeKanbanSession } from "./placement"
++import {
++  UNMATCHED_COLUMN_ID,
++  UNMATCHED_SWIMLANE_ID,
++  type KanbanColumn,
++  type KanbanSession,
++  type KanbanSwimlane,
++} from "./types"
++
++type BoardColumn = KanbanColumn & { system?: true }
++type BoardSwimlane = KanbanSwimlane & { system?: true }
++let draggingSessionKey: string | undefined
++
++function statusClass(status: KanbanSession["status"]) {
++  if (status === "busy") return "bg-v2-state-fg-success"
++  if (status === "retry") return "bg-v2-state-fg-warning"
++  return "bg-v2-icon-icon-muted"
++}
++
++function SessionCard(props: { item: KanbanSession }) {
++  const kanban = useKanban()
++  const tabs = useTabs()
++  const language = useLanguage()
++  const copy = useKanbanCopy()
++  const placement = createMemo(() => placeKanbanSession(kanban.config, props.item))
++  const updated = () => props.item.session.time.updated ?? props.item.session.time.created
++
++  const open = () => {
++    const tab = tabs.addSessionTab({ server: props.item.server, sessionId: props.item.session.id })
++    tabs.select(tab)
++  }
++
++  return (
++    <article
++      draggable
++      tabIndex={0}
++      role="button"
++      class="group cursor-pointer rounded-lg border border-v2-border-border-muted bg-v2-background-bg-layer-02 p-3 text-left shadow-sm outline-none transition-colors hover:bg-v2-background-bg-layer-03 focus-visible:border-v2-border-border-strong"
++      onClick={open}
++      onKeyDown={(event) => {
++        if (event.key !== "Enter" && event.key !== " ") return
++        event.preventDefault()
++        open()
++      }}
++      onDragStart={(event) => {
++        draggingSessionKey = props.item.key
++        event.dataTransfer?.setData("application/x-opencode-kanban-session", props.item.key)
++        if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"
++      }}
++      onDragEnd={() => {
++        draggingSessionKey = undefined
++      }}
++      aria-label={copy("kanban.card.open", { title: props.item.session.title })}
++      data-kanban-card={props.item.key}
++      data-session-id={props.item.session.id}
++    >
++      <div class="flex items-start gap-2">
++        <span class={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${statusClass(props.item.status)}`} aria-hidden="true" />
++        <div class="min-w-0 flex-1">
++          <h3 class="line-clamp-2 text-13-medium text-v2-text-text-base">{props.item.session.title}</h3>
++          <p class="mt-1 truncate text-11-regular text-v2-text-text-muted">
++            {props.item.project?.title ?? copy("kanban.unmatchedProject")}
++          </p>
++        </div>
++        <details
++          class="relative"
++          onClick={(event) => event.stopPropagation()}
++          onKeyDown={(event) => event.stopPropagation()}
++        >
++          <summary
++            class="list-none rounded px-1 text-v2-text-text-faint opacity-0 hover:bg-v2-overlay-simple-overlay-hover group-hover:opacity-100 focus:opacity-100"
++            aria-label={copy("kanban.card.move")}
++          >
++            •••
++          </summary>
++          <div class="absolute right-0 z-30 mt-1 flex w-56 flex-col gap-2 rounded-lg border border-v2-border-border-muted bg-v2-background-bg-base p-3 shadow-lg">
++            <label class="flex flex-col gap-1 text-11-regular text-v2-text-text-muted">
++              {copy("kanban.column")}
++              <select
++                class="rounded border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-2 py-1 text-12-regular text-v2-text-text-base"
++                value={placement().manualColumn ? placement().columnId : "auto"}
++                onChange={(event) => {
++                  const value = event.currentTarget.value
++                  if (value === "auto") kanban.actions.resetColumn(props.item.key)
++                  else kanban.actions.move(props.item, { columnId: value })
++                }}
++              >
++                <option value="auto">{copy("kanban.auto")}</option>
++                <For each={kanban.config.columns}>{(column) => <option value={column.id}>{column.title}</option>}</For>
++              </select>
++            </label>
++            <label class="flex flex-col gap-1 text-11-regular text-v2-text-text-muted">
++              {copy("kanban.swimlane")}
++              <select
++                class="rounded border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-2 py-1 text-12-regular text-v2-text-text-base"
++                value={placement().manualSwimlane ? placement().swimlaneId : "auto"}
++                onChange={(event) => {
++                  const value = event.currentTarget.value
++                  if (value === "auto") kanban.actions.resetSwimlane(props.item.key)
++                  else kanban.actions.move(props.item, { swimlaneId: value })
++                }}
++              >
++                <option value="auto">{copy("kanban.auto")}</option>
++                <For each={kanban.config.swimlanes}>
++                  {(swimlane) => <option value={swimlane.id}>{swimlane.title}</option>}
++                </For>
++              </select>
++            </label>
++          </div>
++        </details>
++      </div>
++      <div class="mt-3 flex items-center justify-between gap-2 text-10-regular text-v2-text-text-faint">
++        <span class="truncate">{props.item.serverName}</span>
++        <span class="shrink-0">{new Date(updated()).toLocaleDateString(language.intl())}</span>
++      </div>
++      <Show when={placement().manualColumn || placement().manualSwimlane}>
++        <div class="mt-2 flex flex-wrap gap-1">
++          <Show when={placement().manualColumn}>
++            <span class="rounded bg-v2-background-bg-layer-04 px-1.5 py-0.5 text-10-regular text-v2-text-text-muted">
++              {copy("kanban.override.column")}
++            </span>
++          </Show>
++          <Show when={placement().manualSwimlane}>
++            <span class="rounded bg-v2-background-bg-layer-04 px-1.5 py-0.5 text-10-regular text-v2-text-text-muted">
++              {copy("kanban.override.swimlane")}
++            </span>
++          </Show>
++        </div>
++      </Show>
++    </article>
++  )
++}
++
++function BoardCell(props: { column: BoardColumn; swimlane: BoardSwimlane; items: KanbanSession[] }) {
++  const kanban = useKanban()
++  const [draggingOver, setDraggingOver] = createSignal(false)
++  const acceptsColumn = () => !props.column.system
++  const acceptsSwimlane = () => !props.swimlane.system
++  const acceptsDrop = () => acceptsColumn() || acceptsSwimlane()
++
++  return (
++    <div
++      class="min-h-36 border-r border-t border-v2-border-border-muted bg-v2-background-bg-base p-2"
++      classList={{ "bg-v2-background-bg-layer-01": draggingOver() }}
++      onDragEnter={(event) => {
++        if (!acceptsDrop()) return
++        event.preventDefault()
++        setDraggingOver(true)
++      }}
++      onDragOver={(event) => {
++        if (!acceptsDrop()) return
++        event.preventDefault()
++        if (event.dataTransfer) event.dataTransfer.dropEffect = "move"
++      }}
++      onDragLeave={(event) => {
++        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
++        setDraggingOver(false)
++      }}
++      onDrop={(event) => {
++        event.preventDefault()
++        setDraggingOver(false)
++        const key = event.dataTransfer?.getData("application/x-opencode-kanban-session") || draggingSessionKey
++        const item = kanban.sessions().find((session) => session.key === key)
++        if (!item) return
++        kanban.actions.move(item, {
++          columnId: acceptsColumn() ? props.column.id : undefined,
++          swimlaneId: acceptsSwimlane() ? props.swimlane.id : undefined,
++        })
++      }}
++      data-kanban-cell={`${props.swimlane.id}\0${props.column.id}`}
++      data-column-id={props.column.id}
++      data-swimlane-title={props.swimlane.title}
++    >
++      <div class="flex flex-col gap-2">
++        <For each={props.items}>{(item) => <SessionCard item={item} />}</For>
++      </div>
++    </div>
++  )
++}
++
++export function KanbanPage() {
++  const kanban = useKanban()
++  const copy = useKanbanCopy()
++  const dialog = useDialog()
++  const columns = createMemo<BoardColumn[]>(() => [
++    ...kanban.config.columns,
++    { id: UNMATCHED_COLUMN_ID, title: copy("kanban.unmatchedColumn"), rules: [], system: true },
++  ])
++  const swimlanes = createMemo<BoardSwimlane[]>(() => [
++    ...kanban.config.swimlanes,
++    { id: UNMATCHED_SWIMLANE_ID, title: copy("kanban.unmatchedSwimlane"), rules: [], system: true },
++  ])
++  const placements = createMemo(() =>
++    Map.groupBy(kanban.sessions(), (item) => {
++      const placement = placeKanbanSession(kanban.config, item)
++      return `${placement.swimlaneId}\0${placement.columnId}`
++    }),
++  )
++  const countInColumn = (columnId: string) =>
++    kanban.sessions().filter((item) => placeKanbanSession(kanban.config, item).columnId === columnId).length
++  const gridStyle = () => ({
++    "grid-template-columns": `208px repeat(${columns().length}, minmax(260px, 1fr))`,
++    "min-width": `${208 + columns().length * 260}px`,
++  })
++
++  return (
++    <div class="flex h-full min-h-0 w-full flex-col overflow-hidden bg-v2-background-bg-deep text-v2-text-text-base">
++      <div class="flex shrink-0 items-center justify-between gap-4 px-5 py-4">
++        <div>
++          <h1 class="text-16-medium">{copy("kanban.title")}</h1>
++          <p class="mt-0.5 text-12-regular text-v2-text-text-muted">
++            {copy("kanban.sessionCount", { count: kanban.sessions().length })}
++          </p>
++        </div>
++        <IconButtonV2
++          type="button"
++          size="large"
++          variant="ghost-muted"
++          icon={<IconV2 name="settings-gear" />}
++          onClick={() => dialog.show(() => <KanbanConfigDialog />)}
++          aria-label={copy("kanban.config.title")}
++        />
++      </div>
++
++      <Show when={kanban.errors().length > 0}>
++        <div class="mx-5 mb-3 rounded-lg border border-v2-state-border-danger bg-v2-state-bg-danger px-3 py-2 text-12-regular text-v2-state-fg-danger">
++          {copy("kanban.partialFailure", {
++            servers: kanban
++              .errors()
++              .map((item) => item.name)
++              .join(", "),
++          })}
++        </div>
++      </Show>
++
++      <Show
++        when={kanban.ready() && kanban.config.initialized && kanban.settled()}
++        fallback={
++          <div class="flex flex-1 items-center justify-center text-13-regular text-v2-text-text-muted">
++            {copy("kanban.loading")}
++          </div>
++        }
++      >
++        <Show
++          when={kanban.sessions().length > 0}
++          fallback={
++            <div class="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
++              <p class="text-14-medium">{copy("kanban.empty.title")}</p>
++              <p class="max-w-md text-12-regular text-v2-text-text-muted">{copy("kanban.empty.description")}</p>
++            </div>
++          }
++        >
++          <div class="min-h-0 flex-1 overflow-auto px-5 pb-5">
++            <div class="grid overflow-hidden rounded-xl border border-v2-border-border-muted" style={gridStyle()}>
++              <div class="sticky left-0 top-0 z-30 bg-v2-background-bg-layer-02 px-3 py-2 text-11-medium text-v2-text-text-muted">
++                {copy("kanban.swimlanesAndColumns")}
++              </div>
++              <For each={columns()}>
++                {(column) => (
++                  <div class="sticky top-0 z-20 flex items-center justify-between gap-2 border-l border-v2-border-border-muted bg-v2-background-bg-layer-02 px-3 py-2">
++                    <span class="truncate text-12-medium">{column.title}</span>
++                    <span class="rounded-full bg-v2-background-bg-layer-04 px-2 py-0.5 text-10-regular text-v2-text-text-muted">
++                      {countInColumn(column.id)}
++                    </span>
++                  </div>
++                )}
++              </For>
++              <For each={swimlanes()}>
++                {(swimlane) => (
++                  <>
++                    <div class="sticky left-0 z-10 border-t border-v2-border-border-muted bg-v2-background-bg-layer-02 p-3">
++                      <div class="text-12-medium">{swimlane.title}</div>
++                      <div class="mt-1 text-10-regular text-v2-text-text-faint">
++                        {copy("kanban.sessionCount", {
++                          count: kanban
++                            .sessions()
++                            .filter((item) => placeKanbanSession(kanban.config, item).swimlaneId === swimlane.id)
++                            .length,
++                        })}
++                      </div>
++                    </div>
++                    <For each={columns()}>
++                      {(column) => (
++                        <BoardCell
++                          column={column}
++                          swimlane={swimlane}
++                          items={placements().get(`${swimlane.id}\0${column.id}`) ?? []}
++                        />
++                      )}
++                    </For>
++                  </>
++                )}
++              </For>
++            </div>
++          </div>
++        </Show>
++      </Show>
++    </div>
++  )
++}
+diff --git packages/app/src/plugins/kanban/placement.test.ts packages/app/src/plugins/kanban/placement.test.ts
+new file mode 100644
+index 0000000..3053d95
+--- /dev/null
++++ packages/app/src/plugins/kanban/placement.test.ts
+@@ -0,0 +1,78 @@
++import { describe, expect, test } from "bun:test"
++import type { Session } from "@opencode-ai/sdk/v2/client"
++import { ServerConnection } from "@/context/server"
++import { moveKanbanSession, placeKanbanSession, pruneExpiredColumnOverrides } from "./placement"
++import { emptyKanbanConfig, type KanbanConfig, type KanbanSession } from "./types"
++
++const session = (status: KanbanSession["status"] = "busy"): KanbanSession => ({
++  key: "server\0session",
++  server: ServerConnection.Key.make("server"),
++  serverName: "Local",
++  status,
++  session: {
++    id: "session",
++    slug: "session",
++    projectID: "project",
++    directory: "/repo",
++    title: "Test",
++    version: "dev",
++    time: { created: 1, updated: 1 },
++  } satisfies Session,
++  project: {
++    key: "server\0project",
++    server: ServerConnection.Key.make("server"),
++    id: "project",
++    worktree: "/repo",
++    title: "Repo",
++  },
++})
++
++const config = (): KanbanConfig => ({
++  ...emptyKanbanConfig(),
++  initialized: true,
++  columns: [
++    { id: "first", title: "First", rules: [{ status: "busy" }] },
++    { id: "second", title: "Second", rules: [{ status: "busy" }] },
++  ],
++  swimlanes: [
++    { id: "project", title: "Project", rules: [{ projectKey: "server\0project" }] },
++    { id: "later", title: "Later", rules: [{ projectKey: "server\0project" }] },
++  ],
++})
++
++describe("Kanban placement", () => {
++  test("uses the first matching automatic rules", () => {
++    expect(placeKanbanSession(config(), session())).toMatchObject({ columnId: "first", swimlaneId: "project" })
++  })
++
++  test("keeps a manual column only for the status at move", () => {
++    const item = session()
++    const next = config()
++    next.assignments[item.key] = moveKanbanSession(next, item, { columnId: "second" })
++    expect(placeKanbanSession(next, item)).toMatchObject({ columnId: "second", manualColumn: true })
++    expect(placeKanbanSession(next, session("idle"))).toMatchObject({
++      columnId: "system:unmatched-column",
++      manualColumn: false,
++    })
++  })
++
++  test("keeps a manual swimlane after a status change", () => {
++    const item = session()
++    const next = config()
++    next.assignments[item.key] = moveKanbanSession(next, item, { swimlaneId: "later" })
++    expect(placeKanbanSession(next, session("idle"))).toMatchObject({ swimlaneId: "later", manualSwimlane: true })
++  })
++
++  test("prunes only an expired column override", () => {
++    const next = config()
++    next.assignments[session().key] = {
++      column: { columnId: "second", statusAtMove: "busy" },
++      swimlane: { swimlaneId: "later" },
++    }
++    next.assignments.other = { column: { columnId: "second", statusAtMove: "busy" } }
++    expect(pruneExpiredColumnOverrides(next, [session("idle")])).toEqual({
++      [session().key]: { column: undefined, swimlane: { swimlaneId: "later" } },
++      other: { column: { columnId: "second", statusAtMove: "busy" } },
++    })
++  })
++})
+diff --git packages/app/src/plugins/kanban/placement.ts packages/app/src/plugins/kanban/placement.ts
+new file mode 100644
+index 0000000..6ea6b79
+--- /dev/null
++++ packages/app/src/plugins/kanban/placement.ts
+@@ -0,0 +1,56 @@
++import { UNMATCHED_COLUMN_ID, UNMATCHED_SWIMLANE_ID, type KanbanConfig, type KanbanSession } from "./types"
++
++export type KanbanPlacement = {
++  columnId: string
++  swimlaneId: string
++  manualColumn: boolean
++  manualSwimlane: boolean
++}
++
++export function placeKanbanSession(config: KanbanConfig, item: KanbanSession): KanbanPlacement {
++  const assignment = config.assignments[item.key]
++  const manualColumn =
++    assignment?.column?.statusAtMove === item.status &&
++    config.columns.some((column) => column.id === assignment.column?.columnId)
++      ? assignment.column
++      : undefined
++  const automaticColumn = config.columns.find((column) => column.rules.some((rule) => rule.status === item.status))
++  const manualSwimlane = config.swimlanes.some((swimlane) => swimlane.id === assignment?.swimlane?.swimlaneId)
++    ? assignment?.swimlane
++    : undefined
++  const automaticSwimlane = config.swimlanes.find((swimlane) =>
++    swimlane.rules.some((rule) => rule.projectKey === item.project?.key),
++  )
++
++  return {
++    columnId: manualColumn?.columnId ?? automaticColumn?.id ?? UNMATCHED_COLUMN_ID,
++    swimlaneId: manualSwimlane?.swimlaneId ?? automaticSwimlane?.id ?? UNMATCHED_SWIMLANE_ID,
++    manualColumn: !!manualColumn,
++    manualSwimlane: !!manualSwimlane,
++  }
++}
++
++export function moveKanbanSession(
++  config: KanbanConfig,
++  item: KanbanSession,
++  destination: { columnId?: string; swimlaneId?: string },
++) {
++  const current = config.assignments[item.key] ?? {}
++  const column = destination.columnId ? { columnId: destination.columnId, statusAtMove: item.status } : current.column
++  const swimlane = destination.swimlaneId ? { swimlaneId: destination.swimlaneId } : current.swimlane
++  return { ...current, column, swimlane }
++}
++
++export function pruneExpiredColumnOverrides(config: KanbanConfig, sessions: KanbanSession[]) {
++  const byKey = new Map(sessions.map((item) => [item.key, item.status]))
++  return Object.fromEntries(
++    Object.entries(config.assignments).flatMap(([key, assignment]) => {
++      if (!assignment) return []
++      const status = byKey.get(key)
++      if (!assignment.column || status === undefined || assignment.column.statusAtMove === status)
++        return [[key, assignment]]
++      const next = { ...assignment, column: undefined }
++      return next.swimlane ? [[key, next]] : []
++    }),
++  )
++}
+diff --git packages/app/src/plugins/kanban/titlebar-item.tsx packages/app/src/plugins/kanban/titlebar-item.tsx
+new file mode 100644
+index 0000000..921a4b3
+--- /dev/null
++++ packages/app/src/plugins/kanban/titlebar-item.tsx
+@@ -0,0 +1,28 @@
++import { useLocation, useNavigate } from "@solidjs/router"
++import { Icon as IconV2 } from "@opencode-ai/ui/v2/icon"
++import { IconButtonV2 } from "@opencode-ai/ui/v2/icon-button-v2"
++import { TooltipV2 } from "@opencode-ai/ui/v2/tooltip-v2"
++import { useKanbanCopy } from "./copy"
++
++export function KanbanTitlebarItem() {
++  const copy = useKanbanCopy()
++  const location = useLocation()
++  const navigate = useNavigate()
++  const active = () => location.pathname === "/kanban"
++
++  return (
++    <TooltipV2 placement="bottom" value={copy("kanban.title")} class="shrink-0">
++      <IconButtonV2
++        type="button"
++        variant="ghost-muted"
++        size="large"
++        class="!w-9 shrink-0"
++        icon={<IconV2 name="status" />}
++        state={active() ? "pressed" : undefined}
++        onClick={() => navigate("/kanban")}
++        aria-label={copy("kanban.title")}
++        aria-pressed={active()}
++      />
++    </TooltipV2>
++  )
++}
+diff --git packages/app/src/plugins/kanban/types.ts packages/app/src/plugins/kanban/types.ts
+new file mode 100644
+index 0000000..d22ada3
+--- /dev/null
++++ packages/app/src/plugins/kanban/types.ts
+@@ -0,0 +1,89 @@
++import type { Session } from "@opencode-ai/sdk/v2/client"
++import type { ServerConnection } from "@/context/server"
++
++export type KanbanStatus = "busy" | "retry" | "idle"
++
++export type KanbanColumn = {
++  id: string
++  title: string
++  rules: Array<{ status: KanbanStatus }>
++}
++
++export type KanbanSwimlane = {
++  id: string
++  title: string
++  rules: Array<{ projectKey: string }>
++}
++
++export type KanbanAssignment = {
++  column?: {
++    columnId: string
++    statusAtMove: KanbanStatus
++  }
++  swimlane?: {
++    swimlaneId: string
++  }
++}
++
++export type KanbanConfig = {
++  version: 1
++  initialized: boolean
++  columns: KanbanColumn[]
++  swimlanes: KanbanSwimlane[]
++  assignments: Record<string, KanbanAssignment | undefined>
++  prefs: {
++    ageDays: 30 | 90 | 180 | null
++    includeSubagents: boolean
++  }
++}
++
++export type KanbanProject = {
++  key: string
++  server: ServerConnection.Key
++  id?: string
++  worktree: string
++  title: string
++}
++
++export type KanbanSession = {
++  key: string
++  server: ServerConnection.Key
++  serverName: string
++  session: Session
++  status: KanbanStatus
++  project?: KanbanProject
++}
++
++export const UNMATCHED_COLUMN_ID = "system:unmatched-column"
++export const UNMATCHED_SWIMLANE_ID = "system:unmatched-swimlane"
++
++export const qualifiedKey = (server: ServerConnection.Key, id: string) => `${server}\0${id}`
++
++export const emptyKanbanConfig = (): KanbanConfig => ({
++  version: 1,
++  initialized: false,
++  columns: [],
++  swimlanes: [],
++  assignments: {},
++  prefs: {
++    ageDays: 30,
++    includeSubagents: false,
++  },
++})
++
++export function seedKanbanConfig(projects: KanbanProject[]): KanbanConfig {
++  return {
++    ...emptyKanbanConfig(),
++    initialized: true,
++    columns: [
++      { id: "column:doing", title: "Doing", rules: [{ status: "busy" }] },
++      { id: "column:retry", title: "Retry", rules: [{ status: "retry" }] },
++      { id: "column:done", title: "Done", rules: [{ status: "idle" }] },
++    ],
++    swimlanes: projects.map((project) => ({
++      id: `swimlane:${project.key}`,
++      title: project.title,
++      rules: [{ projectKey: project.key }],
++    })),
++  }
++}
