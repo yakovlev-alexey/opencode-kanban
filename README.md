@@ -8,6 +8,14 @@ OpenCode does not currently expose a runtime web/desktop UI plugin API, so this 
 
 Additional captures: [dark theme](screenshots/kanban-board-dark.png), [390 px layout](screenshots/kanban-board-mobile.png), and [configuration dialog](screenshots/kanban-config-desktop.png).
 
+## Repository map
+
+- [`source/`](source/) — browseable snapshot of every OpenCode source file represented by the patch.
+- [`source/packages/app/src/plugins/kanban/`](source/packages/app/src/plugins/kanban/) — isolated Kanban feature code.
+- [`docs/superpowers/specs/2026-08-12-opencode-kanban-design.md`](docs/superpowers/specs/2026-08-12-opencode-kanban-design.md) — product and technical specification.
+- [`patches/opencode-kanban.patch`](patches/opencode-kanban.patch) — authoritative installation artifact.
+- [`VERIFICATION.md`](VERIFICATION.md) — verification record.
+
 ## Features
 
 - One board for sessions from all connected servers.

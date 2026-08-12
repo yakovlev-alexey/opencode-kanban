@@ -18,6 +18,7 @@ Implementation commits in the development checkout: `4cb5a65`, `5827b72`, `e324a
 - Desktop, 390 px responsive, and dark-theme visual inspection.
 - `scripts/apply.sh --check-only` against a second clean baseline checkout.
 - Actual application of the exported patch against that checkout, followed by a clean reverse check.
+- All 20 files changed by the patch are published under `source/` and match the patched OpenCode checkout byte-for-byte.
 
 ## Screenshots
 
