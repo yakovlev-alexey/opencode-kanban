@@ -35,16 +35,20 @@ This bundle is pinned deliberately. Apply it only to the baseline in [`compatibi
 
 The helper refuses a different commit instead of attempting a risky fuzzy patch.
 
-## Apply
+## Personal installation
 
 Prerequisites: Git, `jq`, and Bun 1.3.14.
 
 ```bash
+mkdir opencode-with-kanban
+cd opencode-with-kanban
+
+git clone https://github.com/yakovlev-alexey/opencode-kanban.git
 git clone https://github.com/anomalyco/opencode.git
 cd opencode
 git checkout 1f94d8a3c86b67f4f49a0e341de74e9188381b3a
 
-/absolute/path/to/opencode-kanban/scripts/apply.sh "$PWD"
+../opencode-kanban/scripts/apply.sh "$PWD"
 bun install --frozen-lockfile
 bun run --cwd packages/app typecheck
 ```
@@ -57,12 +61,25 @@ To start the web client:
 bun run --cwd packages/app dev
 ```
 
-For the desktop shell, follow OpenCode's normal desktop build/run workflow after applying the same shared app patch.
+To start the desktop client from source:
+
+```bash
+bun run --cwd packages/desktop dev
+```
+
+To produce a local desktop installer/package instead:
+
+```bash
+bun run --cwd packages/desktop build
+bun run --cwd packages/desktop package
+```
+
+The packaged artifact is written under `packages/desktop/dist`. It is a separate locally built OpenCode application; the patch cannot modify an already installed stock binary.
 
 ## Verify
 
 ```bash
-/absolute/path/to/opencode-kanban/scripts/check.sh "$PWD"
+../opencode-kanban/scripts/check.sh "$PWD"
 ```
 
 The exact checks used for this release are recorded in [`VERIFICATION.md`](VERIFICATION.md).
@@ -72,7 +89,7 @@ The exact checks used for this release are recorded in [`VERIFICATION.md`](VERIF
 Run this only while the patch is still applied and before editing the same lines:
 
 ```bash
-/absolute/path/to/opencode-kanban/scripts/apply.sh --reverse "$PWD"
+../opencode-kanban/scripts/apply.sh --reverse "$PWD"
 ```
 
 The reverse path also performs `git apply --check` first.
