@@ -18,6 +18,11 @@ Implementation commits in the development checkout: `4cb5a65`, `5827b72`, `e324a
 - Desktop, 390 px responsive, and dark-theme visual inspection.
 - `scripts/apply.sh --check-only` against a second clean baseline checkout.
 - Actual application of the exported patch against that checkout, followed by a clean reverse check.
+- All 20 files changed by the patch are published under `source/` and match the patched OpenCode checkout byte-for-byte.
+- `scripts/setup-dev.sh --skip-install` prepared an isolated checkout and local development branch from the pinned baseline.
+- `scripts/refresh-release.sh` reproduced the same 20-file source snapshot, patch SHA-256, and clean applicability without modifying the checkout index.
+- `scripts/verify-dev.sh --full --e2e` passed, including 30/30 monorepo typechecks, 19/19 focused tests, 41/41 browser tests, and the Chromium user story.
+- The GitHub Actions workflow parses as valid YAML and repeats core verification plus a zero-diff release reproducibility check.
 
 ## Screenshots
 

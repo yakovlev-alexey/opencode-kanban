@@ -8,6 +8,16 @@ OpenCode does not currently expose a runtime web/desktop UI plugin API, so this 
 
 Additional captures: [dark theme](screenshots/kanban-board-dark.png), [390 px layout](screenshots/kanban-board-mobile.png), and [configuration dialog](screenshots/kanban-config-desktop.png).
 
+## Repository map
+
+- [`source/`](source/) — browseable snapshot of every OpenCode source file represented by the patch.
+- [`source/packages/app/src/plugins/kanban/`](source/packages/app/src/plugins/kanban/) — isolated Kanban feature code.
+- [`DEVELOPMENT.md`](DEVELOPMENT.md) — reproducible setup, edit, test, and release workflow.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — pull-request checklist for continued development.
+- [`docs/superpowers/specs/2026-08-12-opencode-kanban-design.md`](docs/superpowers/specs/2026-08-12-opencode-kanban-design.md) — product and technical specification.
+- [`patches/opencode-kanban.patch`](patches/opencode-kanban.patch) — authoritative installation artifact.
+- [`VERIFICATION.md`](VERIFICATION.md) — verification record.
+
 ## Features
 
 - One board for sessions from all connected servers.
@@ -55,6 +65,12 @@ bun run --cwd packages/app typecheck
 ```
 
 The script runs `git apply --check` first. It does not reset the checkout or overwrite unrelated changes.
+
+For continued development instead of a one-time installation, use the automated workflow in [`DEVELOPMENT.md`](DEVELOPMENT.md):
+
+```bash
+./scripts/setup-dev.sh
+```
 
 To start the web client:
 
