@@ -77,7 +77,7 @@ trap cleanup EXIT
 temp_index="$task_tmp_dir/index"
 GIT_INDEX_FILE="$temp_index" git -C "$checkout" read-tree "$baseline"
 GIT_INDEX_FILE="$temp_index" git -C "$checkout" add --pathspec-from-file="$manifest"
-GIT_INDEX_FILE="$temp_index" git -C "$checkout" diff --cached --binary --no-prefix "$baseline" --output="$patch_file"
+GIT_INDEX_FILE="$temp_index" git -C "$checkout" diff --cached --binary --no-prefix --abbrev=7 "$baseline" --output="$patch_file"
 
 while IFS= read -r path; do
   if [[ -z "$path" ]]; then continue; fi
