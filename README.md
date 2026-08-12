@@ -48,6 +48,7 @@ git clone https://github.com/anomalyco/opencode.git
 cd opencode
 git checkout 1f94d8a3c86b67f4f49a0e341de74e9188381b3a
 
+../opencode-kanban/scripts/check.sh "$PWD"
 ../opencode-kanban/scripts/apply.sh "$PWD"
 bun install --frozen-lockfile
 bun run --cwd packages/app typecheck
@@ -76,7 +77,9 @@ bun run --cwd packages/desktop package
 
 The packaged artifact is written under `packages/desktop/dist`. It is a separate locally built OpenCode application; the patch cannot modify an already installed stock binary.
 
-## Verify
+## Patch preflight
+
+On a clean checkout at the pinned commit, this verifies the checksum and checks whether the patch can be applied without changing the checkout:
 
 ```bash
 ../opencode-kanban/scripts/check.sh "$PWD"
