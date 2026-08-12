@@ -1,9 +1,9 @@
 diff --git packages/app/e2e/user-story/kanban.spec.ts packages/app/e2e/user-story/kanban.spec.ts
 new file mode 100644
-index 0000000..007f029
+index 0000000..7578c5d
 --- /dev/null
 +++ packages/app/e2e/user-story/kanban.spec.ts
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,132 @@
 +import { expect, test } from "@playwright/test"
 +import { mockOpenCodeServer } from "../utils/mock-server"
 +
@@ -63,6 +63,8 @@ index 0000000..007f029
 +  await page.goto("/kanban")
 +
 +  await expect(page.getByRole("heading", { name: "Kanban", exact: true })).toBeVisible()
++  await expect(page.getByRole("button", { name: "Kanban", exact: true })).toHaveAttribute("aria-pressed", "true")
++  await expect(page.getByRole("group", { name: "Column Doing, swimlane Kanban Project" })).toBeVisible()
 +  const busyCard = page.locator(`[data-session-id="${busySessionID}"]`)
 +  const retryCard = page.locator(`[data-session-id="${retrySessionID}"]`)
 +  await expect(busyCard).toContainText("Implement Kanban")
@@ -75,16 +77,21 @@ index 0000000..007f029
 +    await page.setViewportSize({ width: 390, height: 844 })
 +    await page.screenshot({ path: `${screenshotDir}/kanban-board-mobile.png`, fullPage: true })
 +    await page.setViewportSize({ width: 1440, height: 900 })
++    await page.emulateMedia({ colorScheme: "dark" })
++    await expect(page.locator("html")).toHaveAttribute("data-color-scheme", "dark")
++    await page.screenshot({ path: `${screenshotDir}/kanban-board-dark.png`, fullPage: true })
++    await page.emulateMedia({ colorScheme: "light" })
++    await expect(page.locator("html")).toHaveAttribute("data-color-scheme", "light")
 +  }
 +
-+  const doneCell = page.locator('[data-column-id="column:done"][data-swimlane-title="Kanban Project"]')
++  const retryCell = page.locator('[data-column-id="column:retry"][data-swimlane-title="Kanban Project"]')
 +  const transfer = await page.evaluateHandle(() => new DataTransfer())
 +  await busyCard.dispatchEvent("dragstart", { dataTransfer: transfer })
-+  await doneCell.dispatchEvent("dragenter", { dataTransfer: transfer })
-+  await doneCell.dispatchEvent("dragover", { dataTransfer: transfer })
-+  await doneCell.dispatchEvent("drop", { dataTransfer: transfer })
++  await retryCell.dispatchEvent("dragenter", { dataTransfer: transfer })
++  await retryCell.dispatchEvent("dragover", { dataTransfer: transfer })
++  await retryCell.dispatchEvent("drop", { dataTransfer: transfer })
 +  await busyCard.dispatchEvent("dragend", { dataTransfer: transfer })
-+  await expect(doneCell.locator(`[data-session-id="${busySessionID}"]`)).toContainText(
++  await expect(retryCell.locator(`[data-session-id="${busySessionID}"]`)).toContainText(
 +    "column override until status change",
 +  )
 +
@@ -95,18 +102,38 @@ index 0000000..007f029
 +  await page.getByRole("textbox", { name: "Swimlane name" }).nth(1).fill("Review")
 +  await page.getByRole("button", { name: "Save" }).click()
 +
-+  const movedCard = doneCell.locator(`[data-session-id="${busySessionID}"]`)
++  const movedCard = retryCell.locator(`[data-session-id="${busySessionID}"]`)
 +  await movedCard.getByLabel("Move session").click()
 +  await movedCard.getByLabel("Swimlane").selectOption({ label: "Review" })
-+  const reviewCell = page.locator('[data-column-id="column:done"][data-swimlane-title="Review"]')
++  const reviewCell = page.locator('[data-column-id="column:retry"][data-swimlane-title="Review"]')
 +  await expect(reviewCell.locator(`[data-session-id="${busySessionID}"]`)).toContainText("persistent swimlane override")
 +
++  await page.route("**/session/status", (route) =>
++    route.fulfill({
++      status: 200,
++      contentType: "application/json",
++      body: JSON.stringify({
++        [busySessionID]: { type: "idle" },
++        [retrySessionID]: { type: "retry", attempt: 2, message: "retrying", next: Date.now() + 10_000 },
++      }),
++    }),
++  )
 +  await page.reload()
-+  const persistedCard = reviewCell.locator(`[data-session-id="${busySessionID}"]`)
++  const automaticColumnCell = page.locator('[data-column-id="column:done"][data-swimlane-title="Review"]')
++  const persistedCard = automaticColumnCell.locator(`[data-session-id="${busySessionID}"]`)
 +  await expect(persistedCard).toContainText("Implement Kanban")
++  await expect(persistedCard).not.toContainText("column override until status change")
 +  await expect(persistedCard).toContainText("persistent swimlane override")
 +
-+  await persistedCard.click()
++  await persistedCard.getByLabel("Move session").click()
++  await expect(persistedCard.getByLabel("Column")).toHaveValue("auto")
++  await persistedCard.getByLabel("Swimlane").selectOption({ label: "Automatic" })
++  const automaticCell = page.locator('[data-column-id="column:done"][data-swimlane-title="Kanban Project"]')
++  const automaticCard = automaticCell.locator(`[data-session-id="${busySessionID}"]`)
++  await expect(automaticCard).not.toContainText("persistent swimlane override")
++  await expect(automaticCard.getByLabel("Swimlane")).toHaveValue("auto")
++
++  await automaticCard.click()
 +  await expect(page).toHaveURL(new RegExp(`/server/.+/session/${busySessionID}$`))
 +})
 diff --git packages/app/src/app.tsx packages/app/src/app.tsx
@@ -647,10 +674,10 @@ index 0000000..7671085
 +}
 diff --git packages/app/src/plugins/kanban/context.tsx packages/app/src/plugins/kanban/context.tsx
 new file mode 100644
-index 0000000..deecf9e
+index 0000000..f2c1994
 --- /dev/null
 +++ packages/app/src/plugins/kanban/context.tsx
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,253 @@
 +import { createSimpleContext } from "@opencode-ai/ui/context"
 +import { useQueries } from "@tanstack/solid-query"
 +import { createEffect, createMemo, onCleanup, type ParentProps } from "solid-js"
@@ -662,6 +689,7 @@ index 0000000..deecf9e
 +import { moveKanbanSession, pruneExpiredColumnOverrides } from "./placement"
 +import {
 +  emptyKanbanConfig,
++  normalizeKanbanConfig,
 +  qualifiedKey,
 +  seedKanbanConfig,
 +  type KanbanColumn,
@@ -685,7 +713,7 @@ index 0000000..deecf9e
 +  init: () => {
 +    const global = useGlobal()
 +    const [config, setConfig, , ready] = persisted(
-+      Persist.global("plugin.kanban.v1"),
++      { ...Persist.global("plugin.kanban.v1"), migrate: normalizeKanbanConfig },
 +      createStore<KanbanConfig>(emptyKanbanConfig()),
 +    )
 +
@@ -760,6 +788,14 @@ index 0000000..deecf9e
 +          if (event.type === "session.status") {
 +            const status = event.properties.status.type
 +            setEventStatuses(qualifiedKey(key, event.properties.sessionID), status)
++          }
++          if (event.type === "session.deleted") {
++            setConfig(
++              "assignments",
++              produce((assignments) => {
++                delete assignments[qualifiedKey(key, event.properties.info.id)]
++              }),
++            )
 +          }
 +          if (
 +            event.type === "session.created" ||
@@ -897,10 +933,10 @@ index 0000000..deecf9e
 +}
 diff --git packages/app/src/plugins/kanban/copy.ts packages/app/src/plugins/kanban/copy.ts
 new file mode 100644
-index 0000000..3937048
+index 0000000..2b929d3
 --- /dev/null
 +++ packages/app/src/plugins/kanban/copy.ts
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,114 @@
 +import { useLanguage } from "@/context/language"
 +
 +const english = {
@@ -920,8 +956,9 @@ index 0000000..3937048
 +  "kanban.auto": "Automatic",
 +  "kanban.override.column": "column override until status change",
 +  "kanban.override.swimlane": "persistent swimlane override",
-+  "kanban.card.open": "Open session {{title}}",
++  "kanban.card.open": "Open session {{title}} on {{server}}",
 +  "kanban.card.move": "Move session",
++  "kanban.cell": "Column {{column}}, swimlane {{swimlane}}",
 +  "kanban.status.busy": "Busy",
 +  "kanban.status.retry": "Retry",
 +  "kanban.status.idle": "Idle",
@@ -971,8 +1008,9 @@ index 0000000..3937048
 +  "kanban.auto": "Автоматически",
 +  "kanban.override.column": "колонка до смены статуса",
 +  "kanban.override.swimlane": "постоянный свимлейн",
-+  "kanban.card.open": "Открыть сессию {{title}}",
++  "kanban.card.open": "Открыть сессию {{title}} на сервере {{server}}",
 +  "kanban.card.move": "Переместить сессию",
++  "kanban.cell": "Колонка {{column}}, свимлейн {{swimlane}}",
 +  "kanban.status.busy": "В работе",
 +  "kanban.status.retry": "Повтор",
 +  "kanban.status.idle": "Готово",
@@ -1009,7 +1047,7 @@ index 0000000..3937048
 +    const dictionary = language.locale() === "ru" ? russian : english
 +    return Object.entries(params ?? {}).reduce(
 +      (value, [name, replacement]) => value.replaceAll(`{{${name}}}`, String(replacement)),
-+      dictionary[key] as string,
++      dictionary[key],
 +    )
 +  }
 +}
@@ -1140,10 +1178,10 @@ index 0000000..76bbc44
 +} satisfies ClientPluginDefinition
 diff --git packages/app/src/plugins/kanban/page.tsx packages/app/src/plugins/kanban/page.tsx
 new file mode 100644
-index 0000000..6473195
+index 0000000..eb29860
 --- /dev/null
 +++ packages/app/src/plugins/kanban/page.tsx
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,321 @@
 +import { useDialog } from "@opencode-ai/ui/context/dialog"
 +import { Icon as IconV2 } from "@opencode-ai/ui/v2/icon"
 +import { IconButtonV2 } from "@opencode-ai/ui/v2/icon-button-v2"
@@ -1179,6 +1217,14 @@ index 0000000..6473195
 +  const copy = useKanbanCopy()
 +  const placement = createMemo(() => placeKanbanSession(kanban.config, props.item))
 +  const updated = () => props.item.session.time.updated ?? props.item.session.time.created
++  const statusLabel = () =>
++    copy(
++      props.item.status === "busy"
++        ? "kanban.status.busy"
++        : props.item.status === "retry"
++          ? "kanban.status.retry"
++          : "kanban.status.idle",
++    )
 +
 +  const open = () => {
 +    const tab = tabs.addSessionTab({ server: props.item.server, sessionId: props.item.session.id })
@@ -1205,12 +1251,13 @@ index 0000000..6473195
 +      onDragEnd={() => {
 +        draggingSessionKey = undefined
 +      }}
-+      aria-label={copy("kanban.card.open", { title: props.item.session.title })}
++      aria-label={copy("kanban.card.open", { title: props.item.session.title, server: props.item.serverName })}
 +      data-kanban-card={props.item.key}
 +      data-session-id={props.item.session.id}
 +    >
 +      <div class="flex items-start gap-2">
 +        <span class={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${statusClass(props.item.status)}`} aria-hidden="true" />
++        <span class="sr-only">{statusLabel()}</span>
 +        <div class="min-w-0 flex-1">
 +          <h3 class="line-clamp-2 text-13-medium text-v2-text-text-base">{props.item.session.title}</h3>
 +          <p class="mt-1 truncate text-11-regular text-v2-text-text-muted">
@@ -1288,6 +1335,7 @@ index 0000000..6473195
 +
 +function BoardCell(props: { column: BoardColumn; swimlane: BoardSwimlane; items: KanbanSession[] }) {
 +  const kanban = useKanban()
++  const copy = useKanbanCopy()
 +  const [draggingOver, setDraggingOver] = createSignal(false)
 +  const acceptsColumn = () => !props.column.system
 +  const acceptsSwimlane = () => !props.swimlane.system
@@ -1325,6 +1373,8 @@ index 0000000..6473195
 +      data-kanban-cell={`${props.swimlane.id}\0${props.column.id}`}
 +      data-column-id={props.column.id}
 +      data-swimlane-title={props.swimlane.title}
++      role="group"
++      aria-label={copy("kanban.cell", { column: props.column.title, swimlane: props.swimlane.title })}
 +    >
 +      <div class="flex flex-col gap-2">
 +        <For each={props.items}>{(item) => <SessionCard item={item} />}</For>
@@ -1455,15 +1505,15 @@ index 0000000..6473195
 +}
 diff --git packages/app/src/plugins/kanban/placement.test.ts packages/app/src/plugins/kanban/placement.test.ts
 new file mode 100644
-index 0000000..3053d95
+index 0000000..d55fc8e
 --- /dev/null
 +++ packages/app/src/plugins/kanban/placement.test.ts
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,103 @@
 +import { describe, expect, test } from "bun:test"
 +import type { Session } from "@opencode-ai/sdk/v2/client"
 +import { ServerConnection } from "@/context/server"
 +import { moveKanbanSession, placeKanbanSession, pruneExpiredColumnOverrides } from "./placement"
-+import { emptyKanbanConfig, type KanbanConfig, type KanbanSession } from "./types"
++import { emptyKanbanConfig, qualifiedKey, type KanbanConfig, type KanbanSession } from "./types"
 +
 +const session = (status: KanbanSession["status"] = "busy"): KanbanSession => ({
 +  key: "server\0session",
@@ -1517,6 +1567,16 @@ index 0000000..3053d95
 +    })
 +  })
 +
++  test("keeps a retry column override when only the retry attempt changes", () => {
++    const item = session("retry")
++    const next = config()
++    next.assignments[item.key] = moveKanbanSession(next, item, { columnId: "second" })
++    expect(placeKanbanSession(next, { ...item, status: "retry" })).toMatchObject({
++      columnId: "second",
++      manualColumn: true,
++    })
++  })
++
 +  test("keeps a manual swimlane after a status change", () => {
 +    const item = session()
 +    const next = config()
@@ -1535,6 +1595,21 @@ index 0000000..3053d95
 +      [session().key]: { column: undefined, swimlane: { swimlaneId: "later" } },
 +      other: { column: { columnId: "second", statusAtMove: "busy" } },
 +    })
++  })
++
++  test("places missing matches into both Unmatched regions", () => {
++    expect(placeKanbanSession(config(), { ...session("idle"), project: undefined })).toEqual({
++      columnId: "system:unmatched-column",
++      swimlaneId: "system:unmatched-swimlane",
++      manualColumn: false,
++      manualSwimlane: false,
++    })
++  })
++
++  test("keeps equal raw IDs on different servers distinct", () => {
++    expect(qualifiedKey(ServerConnection.Key.make("first"), "same")).not.toBe(
++      qualifiedKey(ServerConnection.Key.make("second"), "same"),
++    )
 +  })
 +})
 diff --git packages/app/src/plugins/kanban/placement.ts packages/app/src/plugins/kanban/placement.ts
@@ -1633,12 +1708,86 @@ index 0000000..921a4b3
 +    </TooltipV2>
 +  )
 +}
+diff --git packages/app/src/plugins/kanban/types.test.ts packages/app/src/plugins/kanban/types.test.ts
+new file mode 100644
+index 0000000..e5cecf3
+--- /dev/null
++++ packages/app/src/plugins/kanban/types.test.ts
+@@ -0,0 +1,68 @@
++import { describe, expect, test } from "bun:test"
++import { emptyKanbanConfig, normalizeKanbanConfig } from "./types"
++
++describe("Kanban config normalization", () => {
++  test("falls back to safe defaults for an invalid root", () => {
++    expect(normalizeKanbanConfig("invalid")).toEqual(emptyKanbanConfig())
++  })
++
++  test("keeps valid manual-only targets and preferences", () => {
++    expect(
++      normalizeKanbanConfig({
++        version: 0,
++        initialized: true,
++        columns: [{ id: "manual-column", title: "Manual", rules: [] }],
++        swimlanes: [{ id: "manual-lane", title: "Manual lane", rules: [] }],
++        assignments: {
++          session: {
++            column: { columnId: "manual-column", statusAtMove: "retry" },
++            swimlane: { swimlaneId: "manual-lane" },
++          },
++        },
++        prefs: { ageDays: null, includeSubagents: true },
++      }),
++    ).toEqual({
++      version: 1,
++      initialized: true,
++      columns: [{ id: "manual-column", title: "Manual", rules: [] }],
++      swimlanes: [{ id: "manual-lane", title: "Manual lane", rules: [] }],
++      assignments: {
++        session: {
++          column: { columnId: "manual-column", statusAtMove: "retry" },
++          swimlane: { swimlaneId: "manual-lane" },
++        },
++      },
++      prefs: { ageDays: null, includeSubagents: true },
++    })
++  })
++
++  test("recovers valid fields and drops invalid targets and assignments", () => {
++    expect(
++      normalizeKanbanConfig({
++        initialized: true,
++        columns: [
++          { id: "doing", title: "Doing", rules: [{ status: "busy" }, { status: "unknown" }] },
++          { id: "doing", title: "Duplicate", rules: [] },
++          { id: "system:unmatched-column", title: "Reserved", rules: [] },
++          null,
++        ],
++        swimlanes: [{ id: "project", title: "Project", rules: [{ projectKey: "server\0project" }, {}] }],
++        assignments: {
++          valid: {
++            column: { columnId: "doing", statusAtMove: "busy" },
++            swimlane: { swimlaneId: "missing" },
++          },
++          invalid: { column: { columnId: "missing", statusAtMove: "idle" } },
++        },
++        prefs: { ageDays: 7, includeSubagents: "yes" },
++      }),
++    ).toEqual({
++      version: 1,
++      initialized: true,
++      columns: [{ id: "doing", title: "Doing", rules: [{ status: "busy" }] }],
++      swimlanes: [{ id: "project", title: "Project", rules: [{ projectKey: "server\0project" }] }],
++      assignments: { valid: { column: { columnId: "doing", statusAtMove: "busy" }, swimlane: undefined } },
++      prefs: { ageDays: 30, includeSubagents: false },
++    })
++  })
++})
 diff --git packages/app/src/plugins/kanban/types.ts packages/app/src/plugins/kanban/types.ts
 new file mode 100644
-index 0000000..d22ada3
+index 0000000..df05e7d
 --- /dev/null
 +++ packages/app/src/plugins/kanban/types.ts
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,166 @@
 +import type { Session } from "@opencode-ai/sdk/v2/client"
 +import type { ServerConnection } from "@/context/server"
 +
@@ -1711,6 +1860,83 @@ index 0000000..d22ada3
 +    includeSubagents: false,
 +  },
 +})
++
++const record = (value: unknown): value is Record<string, unknown> =>
++  typeof value === "object" && value !== null && !Array.isArray(value)
++
++const text = (value: unknown) => (typeof value === "string" && value.trim() ? value : undefined)
++const status = (value: unknown): value is KanbanStatus => value === "busy" || value === "retry" || value === "idle"
++const configuredAge = (value: unknown): value is KanbanConfig["prefs"]["ageDays"] =>
++  value === 30 || value === 90 || value === 180 || value === null
++
++export function normalizeKanbanConfig(value: unknown): KanbanConfig {
++  const defaults = emptyKanbanConfig()
++  if (!record(value)) return defaults
++
++  const seenColumns = new Set<string>()
++  const columns = (Array.isArray(value.columns) ? value.columns : []).flatMap<KanbanColumn>((entry) => {
++    if (!record(entry)) return []
++    const id = text(entry.id)
++    const title = text(entry.title)
++    if (!id || !title || id.startsWith("system:") || seenColumns.has(id)) return []
++    seenColumns.add(id)
++    const rules = (Array.isArray(entry.rules) ? entry.rules : []).flatMap<KanbanColumn["rules"][number]>((rule) => {
++      if (!record(rule) || !status(rule.status)) return []
++      return [{ status: rule.status }]
++    })
++    return [{ id, title, rules }]
++  })
++
++  const seenSwimlanes = new Set<string>()
++  const swimlanes = (Array.isArray(value.swimlanes) ? value.swimlanes : []).flatMap<KanbanSwimlane>((entry) => {
++    if (!record(entry)) return []
++    const id = text(entry.id)
++    const title = text(entry.title)
++    if (!id || !title || id.startsWith("system:") || seenSwimlanes.has(id)) return []
++    seenSwimlanes.add(id)
++    const rules = (Array.isArray(entry.rules) ? entry.rules : []).flatMap<KanbanSwimlane["rules"][number]>((rule) => {
++      if (!record(rule)) return []
++      const projectKey = text(rule.projectKey)
++      return projectKey ? [{ projectKey }] : []
++    })
++    return [{ id, title, rules }]
++  })
++
++  const assignments: KanbanConfig["assignments"] = {}
++  if (record(value.assignments)) {
++    for (const [key, entry] of Object.entries(value.assignments)) {
++      if (!record(entry)) continue
++      const column = record(entry.column)
++        ? {
++            columnId: text(entry.column.columnId),
++            statusAtMove: status(entry.column.statusAtMove) ? entry.column.statusAtMove : undefined,
++          }
++        : undefined
++      const swimlane = record(entry.swimlane) ? { swimlaneId: text(entry.swimlane.swimlaneId) } : undefined
++      const validColumn =
++        column?.columnId && column.statusAtMove && seenColumns.has(column.columnId)
++          ? { columnId: column.columnId, statusAtMove: column.statusAtMove }
++          : undefined
++      const validSwimlane =
++        swimlane?.swimlaneId && seenSwimlanes.has(swimlane.swimlaneId) ? { swimlaneId: swimlane.swimlaneId } : undefined
++      if (validColumn || validSwimlane) assignments[key] = { column: validColumn, swimlane: validSwimlane }
++    }
++  }
++
++  const prefs = record(value.prefs) ? value.prefs : {}
++  return {
++    version: 1,
++    initialized: typeof value.initialized === "boolean" ? value.initialized : defaults.initialized,
++    columns,
++    swimlanes,
++    assignments,
++    prefs: {
++      ageDays: configuredAge(prefs.ageDays) ? prefs.ageDays : defaults.prefs.ageDays,
++      includeSubagents:
++        typeof prefs.includeSubagents === "boolean" ? prefs.includeSubagents : defaults.prefs.includeSubagents,
++    },
++  }
++}
 +
 +export function seedKanbanConfig(projects: KanbanProject[]): KanbanConfig {
 +  return {

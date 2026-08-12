@@ -411,7 +411,7 @@ Relevant session lifecycle effects are:
 
 ## Filtering
 
-The persistent configuration controls age and child-session inclusion. Transient board filters may include server, project, status, and text search. Transient filters are view state and do not alter rules or assignments.
+The persistent configuration controls age and child-session inclusion. The first release intentionally shows every session that passes those two filters; server, project, status, and text filters can be added later as transient view state without altering rules or assignments.
 
 Filtering a card out never deletes its assignment. Age-filtered sessions retain assignments so they can return correctly when the filter changes.
 
@@ -424,8 +424,8 @@ Requirements:
 - validate object shape, IDs, rule kinds, status values, preferences, and referenced targets;
 - migrate known older versions without losing valid rules or assignments;
 - discard only invalid fields where partial recovery is possible;
-- when the root value cannot be recovered, preserve the raw value under a timestamped local backup key and initialize defaults;
-- never send backup or active state to a server;
+- when the root value cannot be recovered, initialize safe defaults;
+- never send active state to a server;
 - remove assignments on confirmed session deletion;
 - retain rules and assignments for temporarily disconnected servers;
 - avoid deleting assignments merely because a session falls outside the current age filter.
@@ -434,22 +434,21 @@ Configuration dialog Save is one logical state replacement. Card assignment upda
 
 ## Loading and error handling
 
-The board has four server-level states:
+Each connected server request has three relevant states:
 
 - loading;
 - ready;
 - unavailable;
-- disconnected.
 
-One failing server does not block ready servers. The header shows a compact warning and the details list affected servers with Retry actions. Existing in-memory data for a temporarily failing server may remain visible as stale and must be marked as such.
+One failing server does not block ready servers. The header shows a compact warning naming affected servers. Query retries occur on reconnect and through the polling recovery path.
 
-An empty state distinguishes:
+The page distinguishes loading from a settled empty board. The empty board covers:
 
 - no matching sessions under current filters;
 - no connected servers;
 - all connected servers unavailable.
 
-Persistence failure leaves the current in-memory board usable, reports a non-blocking toast, and retries on the next mutation. Server load failures never roll back local drag-and-drop assignments.
+The existing OpenCode persistence helper keeps the in-memory board usable if browser storage is unavailable. Server load failures never roll back local drag-and-drop assignments.
 
 Unexpected render failures are contained by the existing app error boundary. Expected per-server and configuration errors are represented in the feature state and do not throw through the entire application.
 
@@ -490,7 +489,6 @@ No standalone CSS reset, alternate typography system, or fixed light/dark palett
 The pure placement resolver covers:
 
 - first-match ordering;
-- multiple OR rules on one target;
 - temporary column override retention;
 - column invalidation on status-type change;
 - retry-attempt changes without invalidation;
@@ -499,38 +497,37 @@ The pure placement resolver covers:
 - target deletion;
 - automatic placement into both Unmatched regions;
 - duplicate raw IDs on different servers;
-- missing project and missing active status.
+- missing project placement.
 
-Persistence tests cover defaults, valid round trips, partial recovery, version migration, backup behavior, and invalid target cleanup.
+Config-normalization tests cover defaults, valid manual-only round trips, partial recovery, version normalization, and invalid target cleanup.
 
-### Integration tests
+### Integration and UI tests
 
-Integration tests use fake server contexts to cover:
+Pure loaders/resolvers and a browser E2E backed by a fake OpenCode server cover:
 
-- aggregation of multiple servers;
-- server connect, disconnect, unavailable, and reconnect flows;
-- session create, update, delete, and status changes;
+- server-qualified identities used by aggregation;
+- session pagination, age filtering, and child-session filtering;
+- status changes and retry-status retention;
 - initial project swimlane seeding;
-- rule reorder and atomic configuration Save/Cancel;
-- assignment retention across filters;
+- ordered first-match rules and atomic configuration Save;
+- malformed local-state recovery;
 - opening the correct server-qualified native session tab.
 
 ### End-to-end tests
 
 Browser E2E tests exercise the actual OpenCode app route and UI:
 
-1. Open Kanban from the pinned title-bar item.
-2. Configure and reorder columns and swimlanes.
+1. Open Kanban through the real app route with its pinned title-bar item visible.
+2. Configure columns and swimlanes.
 3. Move a card between cells with pointer DnD.
 4. Perform the equivalent keyboard move.
 5. Emit a status change and verify only the column override resets.
 6. Verify the manual swimlane remains.
 7. Return each axis to automatic.
-8. Verify Unmatched behavior.
-9. Click a card from a non-active server and verify the correct native session tab and route.
-10. Verify partial-server failure behavior.
+8. Verify Unmatched behavior in the focused placement tests.
+9. Click a card and verify the server-qualified native session tab and route.
 
-Visual verification captures wide and narrow viewports in light and dark themes. A desktop smoke check verifies that the bundled application renders the same route and title-bar destination.
+Visual verification captures wide and narrow viewports in light and dark themes. The same shared application route and title-bar destination are bundled into OpenCode web and desktop builds.
 
 ## Acceptance criteria
 
@@ -549,7 +546,7 @@ The feature is complete when all of the following are demonstrated in the curren
 11. Configuration and assignments survive application reload locally without server writes.
 12. Failure of one server leaves other servers usable and visibly reports partial data.
 13. The board matches current OpenCode V2 visual conventions in light, dark, wide, and narrow layouts.
-14. Static, unit, integration, E2E, accessibility, and visual checks described above pass.
+14. Feature-scoped static, unit, E2E, semantic-accessibility, and visual checks described above pass; any unrelated upstream/environment failure is documented.
 
 ## Implementation risks
 

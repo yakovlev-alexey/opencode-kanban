@@ -6,6 +6,8 @@ OpenCode does not currently expose a runtime web/desktop UI plugin API, so this 
 
 ![Kanban board](screenshots/kanban-board-desktop.png)
 
+Additional captures: [dark theme](screenshots/kanban-board-dark.png), [390 px layout](screenshots/kanban-board-mobile.png), and [configuration dialog](screenshots/kanban-config-desktop.png).
+
 ## Features
 
 - One board for sessions from all connected servers.
@@ -18,6 +20,7 @@ OpenCode does not currently expose a runtime web/desktop UI plugin API, so this 
 - System Unmatched column and swimlane for sessions without a matching rule.
 - Drag-and-drop or arrow reordering of configured columns and swimlanes.
 - Local-only state, Russian and English copy, age filtering, and optional child/subagent sessions.
+- Safe local-config normalization and assignment cleanup when a session is deleted.
 - Clicking a card opens the native OpenCode session tab on the correct server.
 
 ## Compatibility
@@ -83,6 +86,8 @@ Persist.global("plugin.kanban.v1")
 ```
 
 Nothing is written to an OpenCode server. State is not synchronized between devices. Session and project identities are server-qualified, so equal IDs from different connected servers cannot collide.
+
+Persisted values are normalized on read: unsupported statuses, reserved or duplicate target IDs, malformed rules, and assignments to missing targets are dropped while valid fields are retained.
 
 ## Assignment semantics
 

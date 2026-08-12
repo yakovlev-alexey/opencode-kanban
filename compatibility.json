@@ -11,5 +11,5 @@
     "plugin": "1.18.16"
   },
   "patch": "patches/opencode-kanban.patch",
-  "sha256": "201fcf4f455d48bde6a6bbf98c1e48f3eb0ef59ef202719a0e6e5e231194228b"
+  "sha256": "f0c330bc99f2398f791783b575eb79f70669f50efa35d5c314b39f57706eae6f"
 }
